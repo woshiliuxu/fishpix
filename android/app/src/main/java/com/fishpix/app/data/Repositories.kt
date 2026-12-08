@@ -47,6 +47,40 @@ class AuthRepository(
         cache?.clear()
         membershipStylesStore?.clear()
     }
+
+    /** 当前会话先入库，再清活动态去登录页；已保存的其它账号不动。 */
+    fun beginAddAccount() {
+        // 先入库并清活动态（userName 置空），再 wipe Cookie——避免空 Cookie 写回账号库。
+        session.clearActiveKeepingAccounts()
+        api.clearSessionArtifacts()
+        cache?.clear()
+        membershipStylesStore?.clear()
+    }
+
+    /** 切到已保存账号；成功返回 true。 */
+    fun switchAccount(userName: String): Boolean {
+        val target = session.findSaved(userName) ?: return false
+        if (session.userName.value.equals(userName, ignoreCase = true)) return true
+        session.persistActive()
+        api.wipeMemoryCookies()
+        session.activate(target)
+        api.restoreSessionCookies(target.cookies)
+        cache?.clear()
+        membershipStylesStore?.clear()
+        return true
+    }
+
+    fun removeAccount(userName: String) {
+        val removingActive = session.userName.value.equals(userName, ignoreCase = true)
+        if (removingActive) {
+            api.clearSessionArtifacts()
+            session.clear()
+            cache?.clear()
+            membershipStylesStore?.clear()
+        } else {
+            session.removeSaved(userName)
+        }
+    }
 }
 
 class ArticleRepository(private val api: FishpiApi) {

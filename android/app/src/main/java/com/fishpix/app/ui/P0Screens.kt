@@ -1659,13 +1659,13 @@ fun AboutScreen(
                     title = "项目主页",
                     subtitle = "GitHub 仓库与 Release 下载",
                     leading = { SheetMenuIcon("link") },
-                    onClick = { onOpenUrl("https://github.com/fishpi/fishpix") },
+                    onClick = { onOpenUrl("https://github.com/woshiliuxu/fishpix") },
                 )
                 GlasmioListRow(
                     title = "问题反馈",
                     subtitle = "GitHub Issues",
                     leading = { SheetMenuIcon("exclamationmark.bubble") },
-                    onClick = { onOpenUrl("https://github.com/fishpi/fishpix/issues") },
+                    onClick = { onOpenUrl("https://github.com/woshiliuxu/fishpix/issues") },
                 )
             }
         }

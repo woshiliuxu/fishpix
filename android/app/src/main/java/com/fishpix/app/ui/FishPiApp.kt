@@ -544,6 +544,14 @@ fun FishPiApp(
                 },
                 onRegister = { registerVisible = true },
                 onClearError = { authViewModel.clearError() },
+                onSwitchAccount = { userName ->
+                    if (authViewModel.switchAccount(userName)) {
+                        loginRequested = false
+                        hasEnteredShell = true
+                        conversationViewModel.closeConversation()
+                        shellViewModel.selectTab(AppTab.Chat)
+                    }
+                },
                 modifier = modifier.fillMaxSize(),
             )
             // 注册页整页盖在登录页之上（P0-10）。
@@ -827,6 +835,21 @@ fun FishPiApp(
                                 loginRequested = true
                             },
                             onOpenAbout = { aboutVisible = true },
+                            accounts = authState.accounts,
+                            onSwitchAccount = { userName ->
+                                if (authViewModel.switchAccount(userName)) {
+                                    shellViewModel.closeSettings()
+                                    conversationViewModel.closeConversation()
+                                    shellViewModel.selectTab(AppTab.Chat)
+                                }
+                            },
+                            onAddAccount = {
+                                shellViewModel.closeSettings()
+                                conversationViewModel.closeConversation()
+                                shellViewModel.selectTab(AppTab.Articles)
+                                authViewModel.beginAddAccount()
+                                loginRequested = true
+                            },
                             tailEnabled = shellState.tailEnabled,
                             onEditTail = { tailEditVisible = true },
                             modifier = Modifier.fillMaxSize().background(fishPiBackdropColor()),
