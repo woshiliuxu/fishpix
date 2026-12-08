@@ -718,8 +718,10 @@ data class RegistrationOptions(
 data class UpdateInfo(
     val versionName: String,
     val releaseNotes: String,
-    /** Release 网页地址（CustomTabs 打开它）。 */
+    /** Release 网页地址；应用内下载失败时回落浏览器打开。 */
     val htmlUrl: String,
+    /** APK 直链（`browser_download_url`）；没有则只能走网页。 */
+    val apkUrl: String? = null,
 )
 
 /** 版本比较：三段式 `3.0.0`。left > right 返回 true；解析失败按相等处理。 */

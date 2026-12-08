@@ -1,27 +1,40 @@
 package com.fishpix.app.data
 
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
+import androidx.core.content.FileProvider
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
+import java.io.File
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.coroutineContext
 
 /**
- * GitHub Releases 更新检查（P0-11）。
+ * GitHub Releases 更新检查 + APK 下载。
  *
- * 不做应用内下载与静默安装，也不申请 REQUEST_INSTALL_PACKAGES：
- * 检查到新版本后把 Release 网页地址交给 UI，用 CustomTabs / 浏览器打开，让用户手动下载。
- *
- * 限频：启动检查 24 小时一次，把「上次检查时间」记在 SharedPreferences；
- * 关于页里的手动检查不受限频限制。
+ * 优先应用内下载安装包；失败再让 UI 打开 [UpdateInfo.htmlUrl]。
+ * 限频：启动检查 24 小时一次；关于页手动检查不受限。
  */
 class UpdateChecker(private val context: Context) {
 
     private val client = OkHttpClient.Builder()
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(15, TimeUnit.SECONDS)
+        .build()
+
+    private val downloadClient = OkHttpClient.Builder()
+        .connectTimeout(20, TimeUnit.SECONDS)
+        .readTimeout(5, TimeUnit.MINUTES)
+        .writeTimeout(2, TimeUnit.MINUTES)
+        .followRedirects(true)
+        .followSslRedirects(true)
         .build()
 
     private val prefs = context.getSharedPreferences("fishpix_update", Context.MODE_PRIVATE)
@@ -35,8 +48,8 @@ class UpdateChecker(private val context: Context) {
     /**
      * 请求 GitHub Releases API。
      *
-     * [repo] 形如 `owner/repo`。请求公开仓库无需 token；未认证有 60 次/小时的速率限制，
-     * 24 小时限频足够。返回 null 表示无网 / 限流 / 无 Release，UI 静默处理不报错。
+     * [repo] 形如 `owner/repo`。公开仓库无需 token。
+     * 返回 null 表示无网 / 限流 / 无 Release。
      */
     suspend fun checkLatest(repo: String): UpdateInfo? = withContext(Dispatchers.IO) {
         try {
@@ -57,6 +70,7 @@ class UpdateChecker(private val context: Context) {
                     htmlUrl = root.optString("html_url").ifBlank {
                         "https://github.com/$repo/releases/latest"
                     },
+                    apkUrl = pickApkUrl(root),
                 )
             }
         } catch (_: Exception) {
@@ -64,16 +78,140 @@ class UpdateChecker(private val context: Context) {
         }
     }
 
-    /** 记录「刚做过一次启动检查」，驱动 24 小时限频。 */
+    /**
+     * 下载 APK 到 cache/updates/。
+     * [onProgress] 回调 0..100；未知总长度时按已写入量粗略上报（不超过 95，完成时 100）。
+     */
+    suspend fun downloadApk(
+        url: String,
+        onProgress: (Int) -> Unit = {},
+    ): Result<File> = withContext(Dispatchers.IO) {
+        runCatching {
+            require(url.isNotBlank()) { "下载地址为空" }
+            val dir = File(context.cacheDir, "updates").apply { mkdirs() }
+            dir.listFiles()?.forEach { runCatching { it.delete() } }
+            val dest = File(dir, "fishpix-update.apk")
+            val partial = File(dir, "fishpix-update.apk.part")
+            if (partial.exists()) partial.delete()
+
+            val request = Request.Builder()
+                .url(url)
+                .header("User-Agent", "FishPiX-Android")
+                .header("Accept", "application/octet-stream,*/*")
+                .get()
+                .build()
+            downloadClient.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) {
+                    error("下载失败 HTTP ${response.code}")
+                }
+                val body = response.body ?: error("下载响应为空")
+                val total = body.contentLength()
+                body.byteStream().use { input ->
+                    partial.outputStream().use { output ->
+                        val buf = ByteArray(64 * 1024)
+                        var readTotal = 0L
+                        var lastPct = -1
+                        while (true) {
+                            coroutineContext.ensureActive()
+                            val n = input.read(buf)
+                            if (n < 0) break
+                            output.write(buf, 0, n)
+                            readTotal += n
+                            val pct = when {
+                                total > 0L -> ((readTotal * 100) / total).toInt().coerceIn(0, 99)
+                                else -> (readTotal / (256 * 1024)).toInt().coerceIn(0, 95)
+                            }
+                            if (pct != lastPct) {
+                                lastPct = pct
+                                onProgress(pct)
+                            }
+                        }
+                        output.flush()
+                    }
+                }
+            }
+            if (dest.exists()) dest.delete()
+            if (!partial.renameTo(dest)) {
+                partial.copyTo(dest, overwrite = true)
+                partial.delete()
+            }
+            if (!dest.isFile || dest.length() < 100_000L) {
+                dest.delete()
+                error("安装包不完整")
+            }
+            onProgress(100)
+            dest
+        }
+    }
+
+    /**
+     * 调起系统安装器。未授权「安装未知应用」时返回 false，由 UI 去开设置或回落 GitHub。
+     */
+    fun installApk(file: File): Boolean {
+        if (!file.isFile) return false
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            !context.packageManager.canRequestPackageInstalls()
+        ) {
+            return false
+        }
+        val uri = FileProvider.getUriForFile(
+            context,
+            "${context.packageName}.fileprovider",
+            file,
+        )
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, "application/vnd.android.package-archive")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        return runCatching {
+            context.startActivity(intent)
+            true
+        }.getOrDefault(false)
+    }
+
+    /** 打开「允许安装未知应用」设置页。 */
+    fun openUnknownSourcesSettings() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        val intent = Intent(
+            Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+            Uri.parse("package:${context.packageName}"),
+        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        runCatching { context.startActivity(intent) }
+    }
+
     fun markChecked() {
         prefs.edit().putLong(KEY_LAST_CHECK, System.currentTimeMillis()).apply()
     }
 
-    /** 本地记录的「已忽略的版本」：用户点过「稍后」就不再重复弹，直到更新版本出现。 */
     fun skippedVersion(): String = prefs.getString(KEY_SKIPPED, "").orEmpty()
 
     fun setSkippedVersion(version: String) {
         prefs.edit().putString(KEY_SKIPPED, version).apply()
+    }
+
+    private fun pickApkUrl(root: JSONObject): String? {
+        val assets = root.optJSONArray("assets") ?: return null
+        var fallback: String? = null
+        for (i in 0 until assets.length()) {
+            val item = assets.optJSONObject(i) ?: continue
+            val name = item.optString("name").orEmpty()
+            val url = item.optString("browser_download_url").orEmpty()
+            if (url.isBlank()) continue
+            if (!name.endsWith(".apk", ignoreCase = true) &&
+                item.optString("content_type") != "application/vnd.android.package-archive"
+            ) {
+                continue
+            }
+            // 优先正式包名；CI 默认也可能是 app-release.apk
+            if (name.contains("release", ignoreCase = true) ||
+                name.startsWith("FishPiX", ignoreCase = true)
+            ) {
+                return url
+            }
+            if (fallback == null) fallback = url
+        }
+        return fallback
     }
 
     private companion object {

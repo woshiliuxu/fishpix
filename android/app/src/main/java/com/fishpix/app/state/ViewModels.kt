@@ -3574,6 +3574,15 @@ data class UpdateUiState(
     /** 手动检查过但已是最新版：提示一句。 */
     val upToDate: Boolean = false,
     val error: String? = null,
+    val downloading: Boolean = false,
+    /** 0..100；仅 downloading 时有意义。 */
+    val downloadProgress: Int = 0,
+    /** 下载完成的本地路径；UI 拿去调安装。 */
+    val localApkPath: String? = null,
+    /** 下载失败：展示「去 GitHub」回落。 */
+    val downloadFailed: Boolean = false,
+    /** 已下载但缺「安装未知应用」权限。 */
+    val needInstallPermission: Boolean = false,
 )
 
 class UpdateViewModel(private val checker: UpdateChecker) : ViewModel() {
@@ -3592,7 +3601,14 @@ class UpdateViewModel(private val checker: UpdateChecker) : ViewModel() {
                 isNewerVersion(info.versionName, currentVersion) &&
                 info.versionName != checker.skippedVersion()
             ) {
-                _state.update { it.copy(update = info) }
+                _state.update {
+                    it.copy(
+                        update = info,
+                        downloadFailed = false,
+                        localApkPath = null,
+                        needInstallPermission = false,
+                    )
+                }
             }
         }
     }
@@ -3600,7 +3616,15 @@ class UpdateViewModel(private val checker: UpdateChecker) : ViewModel() {
     /** 关于页手动检查：显示明确结果。 */
     fun checkManually(currentVersion: String) {
         if (_state.value.checking) return
-        _state.update { it.copy(checking = true, error = null, upToDate = false) }
+        _state.update {
+            it.copy(
+                checking = true,
+                error = null,
+                upToDate = false,
+                downloadFailed = false,
+                localApkPath = null,
+            )
+        }
         viewModelScope.launch {
             val info = checker.checkLatest(GitHubRepo)
             _state.update {
@@ -3614,9 +3638,80 @@ class UpdateViewModel(private val checker: UpdateChecker) : ViewModel() {
         }
     }
 
+    /**
+     * 点「立即下载」：后台拉 APK。
+     * 没有直链 / 下载失败 → [UpdateUiState.downloadFailed]，UI 再打开 GitHub。
+     */
+    fun downloadUpdate() {
+        val info = _state.value.update ?: return
+        if (_state.value.downloading) return
+        val url = info.apkUrl
+        if (url.isNullOrBlank()) {
+            _state.update {
+                it.copy(
+                    downloadFailed = true,
+                    error = "没有直接下载地址，请到发布页获取",
+                )
+            }
+            return
+        }
+        _state.update {
+            it.copy(
+                downloading = true,
+                downloadProgress = 0,
+                downloadFailed = false,
+                error = null,
+                localApkPath = null,
+                needInstallPermission = false,
+            )
+        }
+        viewModelScope.launch {
+            val result = checker.downloadApk(url) { pct ->
+                _state.update { s -> s.copy(downloadProgress = pct) }
+            }
+            result.fold(
+                onSuccess = { file ->
+                    _state.update {
+                        it.copy(
+                            downloading = false,
+                            downloadProgress = 100,
+                            localApkPath = file.absolutePath,
+                        )
+                    }
+                },
+                onFailure = { err ->
+                    _state.update {
+                        it.copy(
+                            downloading = false,
+                            downloadFailed = true,
+                            error = err.message?.takeIf { m -> m.isNotBlank() } ?: "下载失败",
+                        )
+                    }
+                },
+            )
+        }
+    }
+
+    /** 下载完成后调起安装；缺权限时标记 [UpdateUiState.needInstallPermission]。 */
+    fun installDownloaded(): Boolean {
+        val path = _state.value.localApkPath ?: return false
+        val file = java.io.File(path)
+        if (!file.isFile) {
+            _state.update { it.copy(downloadFailed = true, error = "安装包丢失，请重试或去发布页") }
+            return false
+        }
+        if (checker.installApk(file)) return true
+        _state.update { it.copy(needInstallPermission = true) }
+        return false
+    }
+
+    fun openInstallPermissionSettings() = checker.openUnknownSourcesSettings()
+
     fun dismiss() {
         _state.value.update?.versionName?.let { checker.setSkippedVersion(it) }
-        _state.update { it.copy(update = null) }
+        _state.update {
+            UpdateUiState(upToDate = it.upToDate)
+        }
     }
 
     private companion object {

@@ -171,7 +171,15 @@ fun UpdateAvailableCard(
     releaseNotes: String,
     bottomOffset: Dp,
     backdrop: LayerBackdrop,
-    onOpenReleasePage: () -> Unit,
+    downloading: Boolean,
+    downloadProgress: Int,
+    downloadFailed: Boolean,
+    needInstallPermission: Boolean,
+    statusHint: String?,
+    onDownload: () -> Unit,
+    onOpenGithub: () -> Unit,
+    onOpenInstallPermission: () -> Unit,
+    onRetryInstall: () -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -200,10 +208,13 @@ fun UpdateAvailableCard(
                 )
                 Spacer(Modifier.size(6.dp))
                 Text(
-                    text = if (releaseNotes.isNotBlank()) {
-                        releaseNotes.take(500)
-                    } else {
-                        "可到 GitHub 发布页下载安装包。"
+                    text = when {
+                        downloading -> "正在下载安装包… $downloadProgress%"
+                        needInstallPermission -> "请先允许安装未知应用，然后再点一次安装。"
+                        downloadFailed -> statusHint?.ifBlank { null }
+                            ?: "下载失败，可改从 GitHub 发布页获取。"
+                        releaseNotes.isNotBlank() -> releaseNotes.take(500)
+                        else -> "点立即下载，应用内拉取安装包；失败再去发布页。"
                     },
                     style = MaterialTheme.typography.bodySmall,
                     fontSize = 12.sp,
@@ -222,20 +233,58 @@ fun UpdateAvailableCard(
                         color = GlasmioTheme.colors.secondaryContent,
                         modifier = Modifier
                             .clip(RoundedCornerShape(18.dp))
-                            .clickable(onClick = onDismiss)
+                            .clickable(enabled = !downloading, onClick = onDismiss)
                             .padding(horizontal = 14.dp, vertical = 9.dp),
                     )
                     Spacer(Modifier.weight(1f))
-                    Text(
-                        text = "打开发布页",
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = GlasmioTheme.colors.content,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(18.dp))
-                            .clickable(onClick = onOpenReleasePage)
-                            .padding(horizontal = 16.dp, vertical = 9.dp),
-                    )
+                    when {
+                        needInstallPermission -> {
+                            Text(
+                                text = "打开设置",
+                                fontSize = 14.sp,
+                                color = GlasmioTheme.colors.secondaryContent,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(18.dp))
+                                    .clickable(onClick = onOpenInstallPermission)
+                                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                            )
+                            Spacer(Modifier.size(8.dp))
+                            Text(
+                                text = "继续安装",
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = GlasmioTheme.colors.content,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(18.dp))
+                                    .clickable(onClick = onRetryInstall)
+                                    .padding(horizontal = 16.dp, vertical = 9.dp),
+                            )
+                        }
+                        downloadFailed -> {
+                            Text(
+                                text = "去 GitHub",
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = GlasmioTheme.colors.content,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(18.dp))
+                                    .clickable(onClick = onOpenGithub)
+                                    .padding(horizontal = 16.dp, vertical = 9.dp),
+                            )
+                        }
+                        else -> {
+                            Text(
+                                text = if (downloading) "下载中 $downloadProgress%" else "立即下载",
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = GlasmioTheme.colors.content,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(18.dp))
+                                    .clickable(enabled = !downloading, onClick = onDownload)
+                                    .padding(horizontal = 16.dp, vertical = 9.dp),
+                            )
+                        }
+                    }
                 }
             }
         }

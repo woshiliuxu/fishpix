@@ -1282,16 +1282,26 @@ fun FishPiApp(
                     }
                 }
 
-                // ── 版本提示：页内卡片，避开李跳跳「跳过 / 发现新版本」规则 ──
+                // ── 版本提示：页内卡片；立即下载 → 失败再回落 GitHub ──
                 updateState.update?.let { info ->
                     val navPad = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+                    LaunchedEffect(updateState.localApkPath) {
+                        val path = updateState.localApkPath ?: return@LaunchedEffect
+                        if (path.isBlank()) return@LaunchedEffect
+                        updateViewModel.installDownloaded()
+                    }
                     UpdateAvailableCard(
                         versionLabel = info.versionName.removePrefix("v"),
                         releaseNotes = info.releaseNotes,
                         bottomOffset = navPad + 72.dp,
                         backdrop = backdrop,
-                        onOpenReleasePage = {
-                            updateViewModel.dismiss()
+                        downloading = updateState.downloading,
+                        downloadProgress = updateState.downloadProgress,
+                        downloadFailed = updateState.downloadFailed,
+                        needInstallPermission = updateState.needInstallPermission,
+                        statusHint = updateState.error,
+                        onDownload = { updateViewModel.downloadUpdate() },
+                        onOpenGithub = {
                             runCatching {
                                 context.startActivity(
                                     android.content.Intent(
@@ -1301,6 +1311,10 @@ fun FishPiApp(
                                 )
                             }
                         },
+                        onOpenInstallPermission = {
+                            updateViewModel.openInstallPermissionSettings()
+                        },
+                        onRetryInstall = { updateViewModel.installDownloaded() },
                         onDismiss = { updateViewModel.dismiss() },
                     )
                 }
