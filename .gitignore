@@ -26,6 +26,7 @@ fishpi.png
 local.properties
 android/local.properties
 android/release.jks
+.secrets/
 *.jks
 *.keystore
 
