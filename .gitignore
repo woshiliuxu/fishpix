@@ -1,0 +1,35 @@
+# Build / IDE
+**/build/
+**/.gradle/
+**/.kotlin/
+**/.idea/
+**/*.iml
+**/.DS_Store
+local.properties
+android/local.properties
+android/release.jks
+*.jks
+*.keystore
+
+# APK / 本地产物（CI Release 不靠这些）
+*.apk
+*.aab
+*.ap_
+*.dex
+
+# 调试与临时
+.tmp/
+.diag/
+.shots/
+.shotsd1.png
+.workbuddy/
+.cursor/
+.assets/
+
+# 本机 SDK / 工具链痕迹
+**/captures/
+*.log
+*.hprof
+
+# Gradle wrapper 下载缓存以外的本地覆盖
+gradle-user-home/
