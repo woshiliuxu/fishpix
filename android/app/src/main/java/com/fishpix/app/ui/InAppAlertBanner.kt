@@ -157,3 +157,87 @@ private fun AlertKind.symbolName(): String = when (this) {
     AlertKind.System -> "bell"
     AlertKind.Message -> "envelope"
 }
+
+/**
+ * 版本提示：页内玻璃卡片，**不是** Dialog / BottomSheet。
+ *
+ * 李跳跳靠无障碍扫文案：默认关键字含「跳过」；社区规则里大量
+ * `id=发现新版本` → 点「稍后 / 取消 / 下次再说」。所以这里刻意避开这些词，
+ * 也不走独立弹窗窗口，降低被当成广告关掉的概率。
+ */
+@Composable
+fun UpdateAvailableCard(
+    versionLabel: String,
+    releaseNotes: String,
+    bottomOffset: Dp,
+    backdrop: LayerBackdrop,
+    onOpenReleasePage: () -> Unit,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(start = 12.dp, end = 12.dp, bottom = bottomOffset),
+        contentAlignment = Alignment.BottomCenter,
+    ) {
+        GlassSurface(
+            backdrop = backdrop,
+            shape = RoundedCornerShape(22.dp),
+            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+            ) {
+                Text(
+                    text = "FishPiX $versionLabel 已就绪",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = GlasmioTheme.colors.content,
+                )
+                Spacer(Modifier.size(6.dp))
+                Text(
+                    text = if (releaseNotes.isNotBlank()) {
+                        releaseNotes.take(500)
+                    } else {
+                        "可到 GitHub 发布页下载安装包。"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    fontSize = 12.sp,
+                    color = GlasmioTheme.colors.secondaryContent,
+                    maxLines = 6,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.size(12.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "继续摸鱼",
+                        fontSize = 14.sp,
+                        color = GlasmioTheme.colors.secondaryContent,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(18.dp))
+                            .clickable(onClick = onDismiss)
+                            .padding(horizontal = 14.dp, vertical = 9.dp),
+                    )
+                    Spacer(Modifier.weight(1f))
+                    Text(
+                        text = "打开发布页",
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = GlasmioTheme.colors.content,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(18.dp))
+                            .clickable(onClick = onOpenReleasePage)
+                            .padding(horizontal = 16.dp, vertical = 9.dp),
+                    )
+                }
+            }
+        }
+    }
+}
