@@ -1,5 +1,8 @@
 package com.fishpix.app.data
 
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+
 sealed interface LoginOutcome {
     data class Success(val token: AuthToken) : LoginOutcome
     data object MfaRequired : LoginOutcome
@@ -95,6 +98,41 @@ class ArticleRepository(private val api: FishpiApi) {
 
     suspend fun rewardArticle(articleId: String, idempotencyKey: String) =
         api.rewardArticle(articleId, idempotencyKey)
+
+    /**
+     * 批量解析文章标题（带内存缓存）。合集帖正文常是裸 URL，网页端才有真实锚文本。
+     * 限并发，避免一次打开合集帖把接口打爆。
+     */
+    suspend fun resolveArticleTitles(ids: List<String>): Map<String, String> {
+        val distinct = ids.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        if (distinct.isEmpty()) return emptyMap()
+        val out = LinkedHashMap<String, String>()
+        val missing = ArrayList<String>()
+        distinct.forEach { id ->
+            val cached = ArticleLinkTitles.cached(id)
+            if (cached != null) out[id] = cached else missing += id
+        }
+        if (missing.isEmpty()) return out
+        coroutineScope {
+            missing.chunked(3).forEach { chunk ->
+                val part = chunk.map { id ->
+                    async {
+                        runCatching {
+                            val title = api.getArticleDetail(id).summary.title.trim()
+                            if (title.isNotBlank()) {
+                                ArticleLinkTitles.put(id, title)
+                                id to title
+                            } else {
+                                null
+                            }
+                        }.getOrNull()
+                    }
+                }.mapNotNull { it.await() }
+                part.forEach { (id, title) -> out[id] = title }
+            }
+        }
+        return out
+    }
 }
 
 class ChatRepository(private val api: FishpiApi) {
@@ -328,16 +366,20 @@ class UserRepository(private val api: FishpiApi) {
 
     suspend fun loadMedals(userName: String): MedalPage = api.getUserMedals(userName)
 
-    suspend fun loadArticles(userName: String): ArticlePage = api.getUserArticles(userName)
+    suspend fun loadArticles(userName: String, page: Int = 1, size: Int = 20): ArticlePage =
+        api.getUserArticles(userName, page = page, size = size)
 
-    suspend fun loadBreezemoons(userName: String): BreezemoonPage =
-        api.getUserBreezemoons(userName)
+    suspend fun loadBreezemoons(userName: String, page: Int = 1, size: Int = 20): BreezemoonPage =
+        api.getUserBreezemoons(userName, page = page, size = size)
 
-    suspend fun loadComments(userName: String): UserCommentPage = api.getUserComments(userName)
+    suspend fun loadComments(userName: String, page: Int = 1, size: Int = 20): UserCommentPage =
+        api.getUserComments(userName, page = page, size = size)
 
-    suspend fun loadFollowers(userName: String): UserBriefPage = api.getUserFollowers(userName)
+    suspend fun loadFollowers(userName: String, page: Int = 1, size: Int = 20): UserBriefPage =
+        api.getUserFollowers(userName, page = page, size = size)
 
-    suspend fun loadFollowing(userName: String): UserBriefPage = api.getUserFollowing(userName)
+    suspend fun loadFollowing(userName: String, page: Int = 1, size: Int = 20): UserBriefPage =
+        api.getUserFollowing(userName, page = page, size = size)
 }
 
 /** 「我的内容」八个入口背后的真实接口。 */
@@ -365,11 +407,15 @@ class NotificationRepository(private val api: FishpiApi) {
     suspend fun load(
         type: String,
         status: String,
+        page: Int = 1,
+        size: Int = 20,
         cacheOnly: Boolean = false,
     ): NotificationPage =
         api.getNotifications(
             type = type,
             status = status,
+            page = page,
+            size = size,
             cacheMode = if (cacheOnly) CacheMode.ONLY else null,
         )
 

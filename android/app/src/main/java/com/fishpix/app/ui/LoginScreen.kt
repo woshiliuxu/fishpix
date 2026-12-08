@@ -229,15 +229,26 @@ fun LoginScreen(
                 ) {
                     savedAccounts.forEachIndexed { index, account ->
                         if (index > 0) AuthFieldDivider()
-                        Text(
-                            text = account.userName,
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = colors.content,
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clickable(onClick = { onSwitchAccount(account.userName) })
-                                .padding(horizontal = 16.dp, vertical = 14.dp),
-                        )
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                        ) {
+                            Avatar(
+                                url = account.avatarUrl,
+                                name = account.userName,
+                                size = 36.dp,
+                            )
+                            Spacer(Modifier.width(12.dp))
+                            Text(
+                                text = account.userName,
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = colors.content,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
                     }
                 }
                 Spacer(Modifier.height(16.dp))

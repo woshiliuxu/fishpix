@@ -152,6 +152,8 @@ class FishpiApi(
         .authenticator(authenticator)
         // 缓存拦截器在 Authenticator 之前跑：命中缓存时直接返回，连鉴权都不需要。
         .apply { cache?.let { addInterceptor(cacheInterceptor(it)) } }
+        // 开发期看接口到底回了什么（尤其文章 content / contentHtml）。
+        .addInterceptor(ApiTrafficLog.interceptor)
         .build()
 
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
@@ -610,7 +612,10 @@ private fun parseChatCard(messageType: String, json: JSONObject?): ChatCard {
     )
 
     private fun parseNotification(json: JSONObject): NotificationItem {
+        val comment = json.optJSONObject("comment")
+        // 评论 / 回复通知常常没有顶层 actor，作者挂在 comment.author 上。
         val actor = json.optJSONObject("actor")
+            ?: comment?.optJSONObject("author")
         val article = json.optJSONObject("article")
         return NotificationItem(
             id = json.id("id"),
@@ -625,7 +630,8 @@ private fun parseChatCard(messageType: String, json: JSONObject?): ChatCard {
                 ?: actor?.optString("userName").orEmpty(),
             actorUserName = actor?.optString("userName").orEmpty(),
             actorAvatarUrl = actor?.optString("userAvatarURL").orEmpty(),
-            articleId = article?.id("id").orEmpty(),
+            articleId = article?.id("id").orEmpty()
+                .ifBlank { comment?.id("articleId").orEmpty() },
             articleTitle = article?.optString("title").orEmpty(),
         )
     }
@@ -2214,23 +2220,35 @@ private fun parseChatCard(messageType: String, json: JSONObject?): ChatCard {
 
     private fun parseConversation(json: JSONObject): Conversation {
         val peer = json.optJSONObject("peer") ?: json.optJSONObject("user")
+        val last = json.optJSONObject("lastMessage")
+        val peerId = json.id("peerId").ifBlank { peer?.id("id").orEmpty() }
         return Conversation(
-            peerId = json.id("peerId").ifBlank { peer?.id("id").orEmpty() },
+            peerId = peerId,
             peerUserName = peer?.optString("userName").orEmpty().ifBlank { json.optString("userName") },
             peerName = peer?.optString("userNickname").orEmpty().ifBlank {
                 peer?.optString("userName").orEmpty()
             },
             peerAvatarUrl = peer?.optString("userAvatarURL").orEmpty(),
             lastMessagePreview = json.optString("preview").ifBlank {
-                json.optJSONObject("lastMessage")?.optString("preview").orEmpty()
+                last?.optString("preview").orEmpty()
             }.ifBlank {
-                json.optJSONObject("lastMessage")?.optString("content").orEmpty()
+                last?.optString("content").orEmpty()
             },
             lastMessageAt = parseFlexibleTime(json, "lastMessageAt").takeIf { it > 0 }
-                ?: json.optJSONObject("lastMessage")?.let { last ->
-                    parseFlexibleTime(last, "sentAt").takeIf { it > 0 }
-                        ?: parseFlexibleTime(last, "time")
+                ?: last?.let { node ->
+                    parseFlexibleTime(node, "sentAt").takeIf { it > 0 }
+                        ?: parseFlexibleTime(node, "time")
                 } ?: 0L,
+            // UniApp：message.fromId === currentUser.oId。V3 优先 fromMe，再兜底 fromId ≠ peer。
+            lastMessageFromMe = when {
+                last?.has("fromMe") == true -> last.optBoolean("fromMe")
+                json.has("fromMe") -> json.optBoolean("fromMe")
+                last != null -> {
+                    val fromId = last.id("fromId")
+                    fromId.isNotBlank() && peerId.isNotBlank() && fromId != peerId
+                }
+                else -> false
+            },
             unreadCount = json.optInt("unreadCount").takeIf { it > 0 }
                 ?: json.optInt("unread").takeIf { it > 0 } ?: 0,
             available = json.optBoolean("available", true),

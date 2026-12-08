@@ -43,6 +43,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -71,6 +72,7 @@ import io.github.neoruaa.glasmio.icons.SfIcon
 import io.github.neoruaa.glasmio.ui.GlasmioBottomSheet
 import io.github.neoruaa.glasmio.ui.GlasmioGroupedList
 import io.github.neoruaa.glasmio.ui.GlasmioListRow
+import io.github.neoruaa.glasmio.ui.GlasmioSectionTitle
 
 // ═════════════════════════ P0-8 私信 ═════════════════════════
 
@@ -97,6 +99,7 @@ fun DirectMessageScreen(
     onTransferVisible: (Boolean) -> Unit,
     onTransfer: (String, Int, String) -> Unit,
     onOpenUser: (String) -> Unit,
+    onOpenLink: (String) -> Unit = {},
     onPickImages: () -> Unit = {},
     onTakePhoto: () -> Unit = {},
     emojiContent: (@Composable (onPick: (String) -> Unit) -> Unit)? = null,
@@ -123,6 +126,7 @@ fun DirectMessageScreen(
             onTransferVisible = onTransferVisible,
             onTransfer = onTransfer,
             onOpenUser = onOpenUser,
+            onOpenLink = onOpenLink,
             onPickImages = onPickImages,
             onTakePhoto = onTakePhoto,
             emojiContent = emojiContent,
@@ -260,8 +264,15 @@ private fun ConversationRow(
                 }
             }
             Spacer(Modifier.height(4.dp))
+            val previewBody = formatConversationPreview(conversation.lastMessagePreview)
+                .ifBlank { "暂无消息" }
             Text(
-                text = conversation.lastMessagePreview.ifBlank { "暂无消息" }.take(40),
+                text = buildString {
+                    if (conversation.lastMessageFromMe && previewBody != "暂无消息") {
+                        append("我: ")
+                    }
+                    append(previewBody)
+                },
                 fontSize = 13.sp,
                 color = colors.secondaryContent,
                 maxLines = 1,
@@ -305,6 +316,7 @@ private fun ConversationDetail(
     onTransferVisible: (Boolean) -> Unit,
     onTransfer: (String, Int, String) -> Unit,
     onOpenUser: (String) -> Unit,
+    onOpenLink: (String) -> Unit = {},
     onPickImages: () -> Unit,
     onTakePhoto: () -> Unit,
     emojiContent: (@Composable (onPick: (String) -> Unit) -> Unit)?,
@@ -346,11 +358,26 @@ private fun ConversationDetail(
         }
     }
 
-    // 新消息、刚打开、键盘或表情面板变化时都贴到底部。offset 取很大，让最后一条靠底而不是靠顶。
+    // 首屏先滚到最底再亮出来，避免「消息在中间闪一下再跳到底」。
+    var threadReady by remember(state.activePeerId) { mutableStateOf(false) }
     val tailId = state.messages.lastOrNull()?.id
-    LaunchedEffect(state.activePeerId, state.messages.size, tailId, panel, imeBottom) {
-        if (state.messages.isEmpty()) return@LaunchedEffect
-        val spacerIndex = (if (state.loadingMessages) 1 else 0) + state.messages.size
+    LaunchedEffect(state.activePeerId, state.loadingMessages, state.messages.size, tailId) {
+        if (state.loadingMessages) {
+            threadReady = false
+            return@LaunchedEffect
+        }
+        if (state.messages.isEmpty()) {
+            threadReady = true
+            return@LaunchedEffect
+        }
+        threadReady = false
+        val spacerIndex = state.messages.size
+        listState.scrollToItem(spacerIndex, 100_000)
+        threadReady = true
+    }
+    LaunchedEffect(panel, imeBottom) {
+        if (!threadReady || state.messages.isEmpty()) return@LaunchedEffect
+        val spacerIndex = state.messages.size
         listState.scrollToItem(spacerIndex, 100_000)
     }
 
@@ -362,32 +389,47 @@ private fun ConversationDetail(
             .navigationBarsPadding()
             .then(if (panel == PmPanel.None) Modifier.imePadding() else Modifier),
     ) {
-        LazyColumn(
-            state = listState,
-            modifier = Modifier.weight(1f).fillMaxWidth(),
-            contentPadding = PaddingValues(
-                top = contentPadding.calculateTopPadding(),
-                bottom = 12.dp,
-            ),
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth(),
         ) {
-            if (state.loadingMessages) {
-                item { LoadingPanel(message = "正在读取聊天记录…") }
+            LazyColumn(
+                state = listState,
+                modifier = Modifier
+                    .fillMaxSize()
+                    // 未贴底前先藏起来，只留加载态，别让用户看见中间那一闪。
+                    .graphicsLayer { alpha = if (threadReady) 1f else 0f },
+                contentPadding = PaddingValues(
+                    top = contentPadding.calculateTopPadding(),
+                    bottom = 12.dp,
+                ),
+            ) {
+                items(state.messages, key = { it.id.ifBlank { "at-${it.sentAt}" } }) { message ->
+                    PrivateBubble(
+                        message = message,
+                        peerAvatarUrl = state.activePeerAvatarUrl,
+                        peerName = state.activePeerName,
+                        myAvatarUrl = state.myAvatarUrl,
+                        onOpenImage = { imageViewerUrl = it },
+                        onOpenLink = onOpenLink,
+                        onOpenUser = {
+                            if (!message.fromMe && state.activePeerUserName.isNotBlank()) {
+                                onOpenUser(state.activePeerUserName)
+                            }
+                        },
+                    )
+                }
+                item { Spacer(Modifier.height(8.dp)) }
             }
-            items(state.messages, key = { it.id.ifBlank { "at-${it.sentAt}" } }) { message ->
-                PrivateBubble(
-                    message = message,
-                    peerAvatarUrl = state.activePeerAvatarUrl,
-                    peerName = state.activePeerName,
-                    myAvatarUrl = state.myAvatarUrl,
-                    onOpenImage = { imageViewerUrl = it },
-                    onOpenUser = {
-                        if (!message.fromMe && state.activePeerUserName.isNotBlank()) {
-                            onOpenUser(state.activePeerUserName)
-                        }
-                    },
+            if (!threadReady) {
+                LoadingPanel(
+                    message = "正在读取聊天记录…",
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(top = contentPadding.calculateTopPadding()),
                 )
             }
-            item { Spacer(Modifier.height(8.dp)) }
         }
 
         state.error?.let { error ->
@@ -570,6 +612,7 @@ private fun PrivateBubble(
     peerName: String,
     myAvatarUrl: String,
     onOpenImage: (String) -> Unit,
+    onOpenLink: (String) -> Unit = {},
     onOpenUser: () -> Unit,
 ) {
     val isDark = LocalFishPiDark.current
@@ -608,6 +651,7 @@ private fun PrivateBubble(
                 raw = message.content,
                 color = foreground,
                 onOpenImage = onOpenImage,
+                onOpenLink = onOpenLink,
             )
         }
         if (message.fromMe) {
@@ -794,7 +838,9 @@ fun ArticleComposerScreen(
                         .weight(1f)
                         .fillMaxWidth(),
                     showImages = true,
-                    imageMaxHeight = 360.dp,
+                    imageMinSize = 32.dp,
+                    imageMaxWidth = 160.dp,
+                    imageMaxHeight = 160.dp,
                 )
             } else {
                 ComposerContentField(
@@ -857,7 +903,9 @@ fun ArticleComposerScreen(
                                 .fillMaxWidth()
                                 .heightIn(min = 220.dp),
                             showImages = true,
-                            imageMaxHeight = 240.dp,
+                            imageMinSize = 32.dp,
+                            imageMaxWidth = 160.dp,
+                            imageMaxHeight = 160.dp,
                         )
                     } else {
                         ComposerContentField(
@@ -1272,6 +1320,7 @@ fun BreezemoonScreen(
     onComposerVisible: (Boolean) -> Unit,
     onPost: (String) -> Unit,
     onOpenUser: (String) -> Unit = {},
+    onOpenLink: (String) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val listState = rememberLazyListState()
@@ -1312,10 +1361,11 @@ fun BreezemoonScreen(
             ) {
                 item { Spacer(Modifier.height(8.dp)) }
                 items(state.items, key = { it.id }) { moon ->
-                    BreezemoonRow(moon, onOpenUser = onOpenUser)
+                    BreezemoonRow(moon, onOpenUser = onOpenUser, onOpenLink = onOpenLink)
                 }
-                if (state.loadingMore) {
-                    item { LoadingPanel(message = "加载中…") }
+                when {
+                    state.loadingMore -> item { LoadingPanel(message = "加载中…") }
+                    !state.hasMore -> item { ListEndHint() }
                 }
                 // 玻璃层右下角发布圆钮占位。
                 item { Spacer(Modifier.height(72.dp)) }
@@ -1598,7 +1648,7 @@ fun RegisterScreen(
 // ═════════════════════════ P0-11 关于页 ═════════════════════════
 
 /**
- * 关于页：版本号、项目主页、检查更新（手动）、免责说明。
+ * 关于页：Logo、版本、检查更新、致谢 Glasmio、免责说明。
  *
  * 启动时的自动检查（24h 限频）在 FishPiApp 里触发；弹窗也由主壳画。
  */
@@ -1612,38 +1662,49 @@ fun AboutScreen(
     onOpenUrl: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val colors = GlasmioTheme.colors
     LazyColumn(
         modifier = modifier.fillMaxSize(),
         contentPadding = contentPadding,
+        horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        item { Spacer(Modifier.height(10.dp)) }
+        item { Spacer(Modifier.height(18.dp)) }
         item {
             Column(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
+                androidx.compose.foundation.Image(
+                    painter = androidx.compose.ui.res.painterResource(com.fishpix.app.R.drawable.ic_brand),
+                    contentDescription = "FishPiX",
+                    modifier = Modifier
+                        .size(84.dp)
+                        .clip(RoundedCornerShape(22.dp)),
+                )
+                Spacer(Modifier.height(14.dp))
                 Text(
                     text = "FishPiX",
-                    style = MaterialTheme.typography.titleLarge,
-                    color = GlasmioTheme.colors.content,
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = colors.content,
                 )
                 Spacer(Modifier.height(4.dp))
                 Text(
                     text = "v$versionName",
                     fontSize = 13.sp,
-                    color = GlasmioTheme.colors.secondaryContent,
+                    color = colors.secondaryContent,
                 )
-                Spacer(Modifier.height(4.dp))
+                Spacer(Modifier.height(6.dp))
                 Text(
                     text = "摸鱼派第三方开源客户端",
-                    fontSize = 12.sp,
-                    color = GlasmioTheme.colors.tertiaryContent,
+                    fontSize = 13.sp,
+                    color = colors.tertiaryContent,
                 )
             }
         }
         item {
-            Spacer(Modifier.height(16.dp))
-            GlasmioGroupedList(modifier = Modifier.padding(horizontal = 12.dp)) {
+            Spacer(Modifier.height(22.dp))
+            GlasmioGroupedList(modifier = Modifier.padding(horizontal = 16.dp)) {
                 GlasmioListRow(
                     title = if (checking) "正在检查更新…" else "检查更新",
                     subtitle = when {
@@ -1670,18 +1731,31 @@ fun AboutScreen(
             }
         }
         item {
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(18.dp))
+            GlasmioSectionTitle("致谢")
+            GlasmioGroupedList(modifier = Modifier.padding(horizontal = 16.dp)) {
+                GlasmioListRow(
+                    title = "感谢 Glasmio UI 框架开源",
+                    subtitle = "本应用界面基于 Glasmio 构建",
+                    leading = { SheetMenuIcon("heart") },
+                    showTopSeparator = false,
+                    showDisclosure = true,
+                    onClick = { onOpenUrl("https://github.com/NEORUAA/Glasmio") },
+                )
+            }
+        }
+        item {
+            Spacer(Modifier.height(18.dp))
             Text(
                 text = "本应用是摸鱼派（fishpi.cn）的第三方开源公益客户端，" +
                     "非官方、不收费、不收集任何个人信息。" +
-                    "登录凭据仅保存在本机用于访问摸鱼派；本地缓存仅存于应用私有目录。" +
-                    "所有外链均在浏览器中打开。",
+                    "登录凭据仅保存在本机用于访问摸鱼派；本地缓存仅存于应用私有目录。",
                 fontSize = 12.sp,
                 lineHeight = 18.sp,
-                color = GlasmioTheme.colors.tertiaryContent,
-                modifier = Modifier.padding(horizontal = 18.dp),
+                color = colors.tertiaryContent,
+                modifier = Modifier.padding(horizontal = 20.dp),
             )
-            Spacer(Modifier.height(24.dp))
+            Spacer(Modifier.height(28.dp))
         }
     }
 }

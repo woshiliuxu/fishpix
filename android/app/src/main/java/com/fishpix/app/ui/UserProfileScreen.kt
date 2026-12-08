@@ -17,11 +17,16 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -29,6 +34,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -38,6 +44,7 @@ import com.fishpix.app.data.BagItem
 import com.fishpix.app.data.Breezemoon
 import com.fishpix.app.data.ColumnSummary
 import com.fishpix.app.data.Draft
+import com.fishpix.app.data.EmojiShortcodes
 import com.fishpix.app.data.MeProfile
 import com.fishpix.app.data.Medal
 import com.fishpix.app.data.PointRecord
@@ -70,6 +77,12 @@ fun UserProfileScreen(
     onOpenArticle: (String) -> Unit,
     onOpenUser: (String) -> Unit,
     onRetry: () -> Unit,
+    onLoadMore: () -> Unit = {},
+    /**
+     * 他人主页是否预留右下角操作区高度。
+     * 关注 / 发消息按钮在玻璃层用 GlasmioButton 画，这里只让列表别被挡住。
+     */
+    reserveSocialActions: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val profile = state.profile
@@ -94,12 +107,38 @@ fun UserProfileScreen(
         return
     }
 
+    val listState = rememberLazyListState()
+    val sectionCount = when (state.section) {
+        UserSection.Articles -> state.articles.size
+        UserSection.Breezemoons -> state.breezemoons.size
+        UserSection.Comments -> state.comments.size
+        UserSection.Followers -> state.followers.size
+        UserSection.Following -> state.following.size
+    }
+    val nearBottom by remember {
+        derivedStateOf {
+            val info = listState.layoutInfo
+            val last = info.visibleItemsInfo.lastOrNull()?.index ?: -1
+            last >= info.totalItemsCount - 3
+        }
+    }
+    LaunchedEffect(nearBottom, state.section, state.loadingMore, state.sectionHasMore, sectionCount) {
+        if (nearBottom && state.sectionHasMore && !state.loadingMore &&
+            !state.loadingSection && sectionCount > 0
+        ) {
+            onLoadMore()
+        }
+    }
+
     LazyColumn(
+        state = listState,
         modifier = modifier.fillMaxSize(),
-        contentPadding = contentPadding,
+        contentPadding = PaddingValues(
+            top = contentPadding.calculateTopPadding(),
+            bottom = contentPadding.calculateBottomPadding() + if (reserveSocialActions) 120.dp else 0.dp,
+        ),
     ) {
         item { UserHero(profile) }
-        // 关注 / 私信改到顶栏玻璃图标，这里不再塞一排黄按钮。
         item { UserStats(profile, state.medals) }
         if (state.medals.isNotEmpty()) {
             item { UserMedals(state.medals, profile.userName) }
@@ -165,7 +204,44 @@ fun UserProfileScreen(
             ) { user -> UserBriefRow(user, onClick = { onOpenUser(user.userName) }) }
         }
 
-        item { Spacer(Modifier.height(24.dp)) }
+        if (sectionCount > 0) {
+            item(key = "section-footer") {
+                SectionListFooter(loadingMore = state.loadingMore, hasMore = state.sectionHasMore)
+            }
+        } else {
+            item { Spacer(Modifier.height(24.dp)) }
+        }
+    }
+}
+
+@Composable
+internal fun SectionListFooter(
+    loadingMore: Boolean,
+    hasMore: Boolean,
+) {
+    val colors = GlasmioTheme.colors
+    when {
+        loadingMore -> Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 14.dp),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(14.dp),
+                strokeWidth = 1.5.dp,
+                color = colors.tertiaryContent,
+            )
+            Spacer(Modifier.width(8.dp))
+            Text(
+                text = "正在加载…",
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.tertiaryContent,
+            )
+        }
+        !hasMore -> ListEndHint()
+        else -> Spacer(Modifier.height(24.dp))
     }
 }
 
@@ -423,7 +499,13 @@ internal fun CompactArticleRow(article: ArticleSummary, onClick: () -> Unit) {
             .padding(horizontal = 16.dp, vertical = 13.dp),
     ) {
         Text(
-            text = if (article.available) article.title.ifBlank { "无标题文章" } else "内容已删除或无权查看",
+            text = if (article.available) {
+                com.fishpix.app.data.EmojiShortcodes.displayTitle(
+                    article.title.ifBlank { "无标题文章" },
+                )
+            } else {
+                "内容已删除或无权查看"
+            },
             style = MaterialTheme.typography.titleMedium,
             fontSize = 16.sp,
             fontWeight = FontWeight.SemiBold,
@@ -493,6 +575,7 @@ internal fun CompactArticleRow(article: ArticleSummary, onClick: () -> Unit) {
 internal fun BreezemoonRow(
     moon: Breezemoon,
     onOpenUser: ((String) -> Unit)? = null,
+    onOpenLink: ((String) -> Unit)? = null,
 ) {
     val colors = GlasmioTheme.colors
     val markdown = remember(moon.id, moon.content) {
@@ -573,15 +656,27 @@ internal fun BreezemoonRow(
                 modifier = Modifier.fillMaxWidth(),
                 blockSpacing = 8.dp,
                 headingScale = 1.15f,
+                showImages = true,
+                imageMinSize = 32.dp,
+                imageMaxWidth = 120.dp,
+                imageMaxHeight = 120.dp,
+                onOpenLink = onOpenLink,
             )
         }
     }
 }
 
-/** 评论：正文 + 所属文章标题，点一下进那篇文章。 */
+/** 评论：可读正文预览 + 右侧固定所属文章，点一下进那篇文章。 */
 @Composable
 internal fun CommentRow(comment: UserComment, onOpenArticle: () -> Unit) {
     val colors = GlasmioTheme.colors
+    val preview = remember(comment.id, comment.content, comment.contentHtml, comment.contentVisible) {
+        if (!comment.contentVisible) {
+            "这条评论不公开"
+        } else {
+            formatCommentListPreview(comment.content, comment.contentHtml).ifBlank { "（空）" }
+        }
+    }
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -593,42 +688,47 @@ internal fun CommentRow(comment: UserComment, onOpenArticle: () -> Unit) {
             .padding(horizontal = 16.dp, vertical = 13.dp),
     ) {
         Text(
-            text = if (comment.contentVisible) {
-                normalizeRichText(comment.content).ifBlank { "（空）" }
-            } else {
-                "这条评论不公开"
-            },
+            text = preview,
             style = MaterialTheme.typography.bodyMedium,
             fontSize = 14.5.sp,
             lineHeight = 21.sp,
             color = if (comment.contentVisible) colors.content else colors.tertiaryContent,
-            maxLines = 4,
+            maxLines = 6,
             overflow = TextOverflow.Ellipsis,
         )
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.padding(top = 8.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 8.dp),
         ) {
-            if (comment.type == 1) {
-                Badge(text = "段评")
-                Spacer(Modifier.width(6.dp))
-            }
-            Text(
-                text = formatRelativeTime(comment.createdAt),
-                style = MaterialTheme.typography.labelSmall,
-                fontSize = 12.sp,
-                color = colors.tertiaryContent,
-            )
-            Spacer(Modifier.weight(1f))
-            if (comment.articleTitle.isNotBlank()) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.weight(1f),
+            ) {
+                if (comment.type == 1) {
+                    Badge(text = "段评")
+                    Spacer(Modifier.width(6.dp))
+                }
                 Text(
-                    text = comment.articleTitle,
+                    text = formatRelativeTime(comment.createdAt),
                     style = MaterialTheme.typography.labelSmall,
                     fontSize = 12.sp,
                     color = colors.tertiaryContent,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.width(150.dp),
+                )
+            }
+            if (comment.articleTitle.isNotBlank()) {
+                Text(
+                    text = EmojiShortcodes.displayTitle(comment.articleTitle),
+                    style = MaterialTheme.typography.labelSmall,
+                    fontSize = 12.sp,
+                    color = colors.tertiaryContent,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.End,
+                    modifier = Modifier.width(148.dp),
                 )
             }
         }

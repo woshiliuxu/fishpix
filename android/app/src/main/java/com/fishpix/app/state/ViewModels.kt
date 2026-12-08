@@ -9,6 +9,7 @@ import com.fishpix.app.data.ArticleDetail
 import com.fishpix.app.data.ArticleInteractions
 import com.fishpix.app.data.ArticleInteractRepository
 import com.fishpix.app.data.ArticleComposerRepository
+import com.fishpix.app.data.ArticleLinkTitles
 import com.fishpix.app.data.ArticleRepository
 import com.fishpix.app.data.ArticleSummary
 import com.fishpix.app.data.AuthRepository
@@ -47,6 +48,7 @@ import com.fishpix.app.data.MyContentRepository
 import com.fishpix.app.data.NotificationItem
 import com.fishpix.app.data.NotificationRepository
 import com.fishpix.app.data.OnlineUser
+import com.fishpix.app.data.Pagination
 import com.fishpix.app.data.PointRecord
 import com.fishpix.app.data.ProfileRepository
 import com.fishpix.app.data.ChatSystemEvent
@@ -84,6 +86,22 @@ import java.util.UUID
  * 这里只把 UI 真正要展示的那句话取出来，保持所有页面文案与改造前完全一致。
  */
 private fun readableError(error: Exception): String = error.toAppError().userMessage()
+
+/**
+ * 引用摘要：剥 HTML / 既有引用块 / 图片，截到约 30 字。
+ * 对齐 UniApp `prepareQuoteData`，避免「引用套引用」在气泡里炸开。
+ */
+private fun sanitizeQuotedContent(raw: String): String {
+    var text = raw
+        .replace(Regex("""(?m)^#{1,6}\s*引用\b.*$"""), "")
+        .replace(Regex("""(?m)^>\s?"""), "")
+        .replace(Regex("""!\[[^\]]*]\([^)]*\)"""), "[图片]")
+        .replace(Regex("""<[^>]*>"""), "")
+        .replace(Regex("""\n{2,}"""), "\n")
+        .trim()
+    if (text.length > 30) text = text.take(30).trimEnd() + "…"
+    return text.ifBlank { "…" }
+}
 
 data class AuthUiState(
     val token: String? = null,
@@ -270,6 +288,11 @@ data class ArticleUiState(
     val detailHeat: Int? = null,
     /** 打赏请求进行中。 */
     val rewarding: Boolean = false,
+    /**
+     * 文章内链打开下一篇时压栈的上一篇 id。
+     * 返回时先弹栈回到上一篇，栈空才回列表。
+     */
+    val detailStack: List<String> = emptyList(),
     val type: ArticleType = ArticleType.Recent,
     val query: String = "",
 ) {
@@ -388,49 +411,124 @@ class ArticleViewModel(private val repository: ArticleRepository) : ViewModel() 
     }
 
     fun openArticle(articleId: String) {
+        openArticle(articleId, replaceStack = false)
+    }
+
+    /**
+     * @param replaceStack true 时保留当前 [ArticleUiState.detailStack]（用于返回上一篇）；
+     * false 时若当前已有详情则把当前 id 压栈，从列表新开则清空栈。
+     */
+    private fun openArticle(articleId: String, replaceStack: Boolean) {
+        val id = articleId.trim()
+        if (id.isEmpty()) return
+        val cur = _state.value
+        if (id == cur.selectedArticleId && cur.detail != null && cur.openingArticleId == null) return
+        if (id == cur.openingArticleId) return
+
+        val pushing = !replaceStack &&
+            cur.detail != null &&
+            !cur.selectedArticleId.isNullOrBlank() &&
+            cur.selectedArticleId != id
+        val nextStack = when {
+            replaceStack -> cur.detailStack
+            pushing -> cur.detailStack + cur.selectedArticleId!!
+            else -> emptyList()
+        }
+
         _state.update {
             it.copy(
-                openingArticleId = articleId,
+                openingArticleId = id,
                 detailError = null,
-                detail = null,
+                // 文章内链跳转：先留着旧正文，新篇到位再换，避免空白闪一下。
+                detail = if (pushing || replaceStack) it.detail else null,
+                detailStack = nextStack,
+                detailHeat = if (pushing || replaceStack) it.detailHeat else null,
+                loadingDetail = !(pushing || replaceStack),
+                rewarding = false,
             )
         }
         viewModelScope.launch {
             try {
-                val detail = repository.loadArticleDetail(articleId)
+                val detail = repository.loadArticleDetail(id)
                 // 正文拿齐了才把详情页推上来。以前的顺序是「先开页、再转圈、再长出整篇文章」，
                 // 中间那一下展开很突兀；现在点完列表项只是略微变淡，正文一到就整页呈现。
                 _state.update {
-                    it.copy(
+                    if (it.openingArticleId != id && it.selectedArticleId != id) it
+                    else it.copy(
                         openingArticleId = null,
                         loadingDetail = false,
                         detailError = null,
                         detail = detail,
-                        selectedArticleId = articleId,
+                        selectedArticleId = id,
+                        detailHeat = null,
                     )
                 }
                 // P1：热度异步补拉，失败不影响详情页。
                 runCatching {
-                    val heat = repository.loadArticleHeat(articleId)
-                    _state.update { if (it.selectedArticleId == articleId) it.copy(detailHeat = heat) else it }
+                    val heat = repository.loadArticleHeat(id)
+                    _state.update { if (it.selectedArticleId == id) it.copy(detailHeat = heat) else it }
                 }
+                // 合集帖等正文常是裸 URL；网页端有真实标题，API 没有——后台补标题再改写正文。
+                enrichLinkedArticleTitles(id, detail)
             } catch (error: Exception) {
                 // 失败也得进去，否则用户点了没反应、也看不到失败原因。
                 _state.update {
-                    it.copy(
+                    if (it.openingArticleId != id && it.selectedArticleId != id) it
+                    else it.copy(
                         openingArticleId = null,
                         loadingDetail = false,
                         detailError = readableError(error),
-                        selectedArticleId = articleId,
+                        selectedArticleId = id,
+                        // 内链失败时清掉旧正文，露出错误态。
+                        detail = null,
                     )
                 }
             }
         }
     }
 
-    fun closeDetail() {
+    /** 把正文里的裸文章链接换成真实标题（失败静默，保留「查看文章」占位）。 */
+    private suspend fun enrichLinkedArticleTitles(articleId: String, detail: ArticleDetail) {
+        val ids = ArticleLinkTitles.extractIds(
+            detail.content,
+            detail.contentHtml,
+            detail.rewardContent,
+            detail.rewardContentHtml,
+        ).filter { it != articleId }
+        if (ids.isEmpty()) return
+        val titles = runCatching { repository.resolveArticleTitles(ids) }.getOrDefault(emptyMap())
+        if (titles.isEmpty()) return
+        val enriched = detail.copy(
+            content = ArticleLinkTitles.applyTitles(detail.content, titles),
+            contentHtml = ArticleLinkTitles.applyTitles(detail.contentHtml, titles),
+            rewardContent = ArticleLinkTitles.applyTitles(detail.rewardContent, titles),
+            rewardContentHtml = ArticleLinkTitles.applyTitles(detail.rewardContentHtml, titles),
+        )
         _state.update {
-            it.copy(detail = null, detailError = null, selectedArticleId = null, rewarding = false)
+            if (it.selectedArticleId == articleId) it.copy(detail = enriched) else it
+        }
+    }
+
+    /** 返回：有内链栈就回到上一篇，否则关详情回列表。 */
+    fun closeDetail() {
+        val stack = _state.value.detailStack
+        if (stack.isNotEmpty()) {
+            val prev = stack.last()
+            _state.update { it.copy(detailStack = stack.dropLast(1)) }
+            openArticle(prev, replaceStack = true)
+            return
+        }
+        _state.update {
+            it.copy(
+                detail = null,
+                detailError = null,
+                selectedArticleId = null,
+                openingArticleId = null,
+                loadingDetail = false,
+                rewarding = false,
+                detailHeat = null,
+                detailStack = emptyList(),
+            )
         }
     }
 
@@ -446,6 +544,7 @@ class ArticleViewModel(private val repository: ArticleRepository) : ViewModel() 
                 _state.update {
                     it.copy(rewarding = false, detail = detail, detailError = null)
                 }
+                enrichLinkedArticleTitles(articleId, detail)
             } catch (error: Exception) {
                 _state.update {
                     it.copy(rewarding = false, detailError = readableError(error))
@@ -1238,11 +1337,7 @@ class ChatViewModel(
         else -> readableError(error)
     }
 
-    /**
-     * [tail]：聊天小尾巴（P1）。非空时按 1.x 网页端格式拼在正文后：`\n\n> tail`。
-     * 由 FishPiApp 从 shellState 读出传入，ViewModel 不直接依赖 SettingsStore。
-     */
-    fun sendMessage(tail: String? = null) {
+    fun sendMessage() {
         val state = _state.value
         val text = state.input.trim()
         if (state.attachmentsBusy) {
@@ -1266,8 +1361,10 @@ class ChatViewModel(
             if (quotedMsg != null) {
                 append("##### 引用 @${quotedMsg.authorName.ifBlank { quotedMsg.authorUserName }} ")
                 append("[↩](https://fishpi.cn/cr#chatroom${quotedMsg.id} \"跳转至原消息\")\n\n")
+                // 对齐 UniApp prepareQuoteData：剥嵌套引用 / HTML，截短，避免多重引用越套越丑。
+                val quoteBody = sanitizeQuotedContent(quotedMsg.content)
                 append("> ")
-                append(quotedMsg.content.replace("\n", "\n> "))
+                append(quoteBody.replace("\n", "\n> "))
                 append("\n\n")
             } else if (quoted != null) {
                 append("> ")
@@ -1276,12 +1373,6 @@ class ChatViewModel(
             }
             if (text.isNotBlank()) {
                 append(text)
-            }
-            // 小尾巴拼在正文之后、图片之前，引用块格式与 1.x 网页端一致。
-            if (!tail.isNullOrBlank()) {
-                if (isNotEmpty()) append("\n\n")
-                append("> ")
-                append(tail.trim())
             }
             imageUrls.forEach { url ->
                 if (isNotEmpty()) append("\n\n")
@@ -1389,21 +1480,27 @@ enum class AppTab { Chat, Articles, Messages, Profile, Notifications }
 /**
  * 通知分类，对应接口 type 参数。
  * all / commented / reply / at / following / point / broadcast / sys-announce。
+ *
+ * 「评论」= 别人评你的帖；「回复」= 别人回你的评论。两码事，对齐 UniApp。
+ * 系统 / 积分仍出现在「全部」里，不单独占顶栏。
  */
 enum class NotificationCategory(val key: String, val label: String) {
     All("all", "全部"),
+    Commented("commented", "评论"),
     Reply("reply", "回复"),
     At("at", "提及"),
     Following("following", "关注"),
-    System("sys-announce", "系统"),
 }
 
-/** 通知同样按分类分页缓存：五个分类固定在顶栏、页面可左右滑动。 */
+/** 通知按分类分页缓存：分类栏固定在顶栏，页面可左右滑动。 */
 data class NotificationUiState(
     val itemsByCategory: Map<NotificationCategory, List<NotificationItem>> = emptyMap(),
     val loadingCategories: Set<NotificationCategory> = emptySet(),
+    val loadingMoreCategories: Set<NotificationCategory> = emptySet(),
     val errorByCategory: Map<NotificationCategory, String> = emptyMap(),
     val totalByCategory: Map<NotificationCategory, Int> = emptyMap(),
+    val pageByCategory: Map<NotificationCategory, Int> = emptyMap(),
+    val hasMoreByCategory: Map<NotificationCategory, Boolean> = emptyMap(),
     val category: NotificationCategory = NotificationCategory.All,
     val unreadCount: Int = 0,
     val requiresLogin: Boolean = true,
@@ -1413,10 +1510,19 @@ data class NotificationUiState(
 
     fun loading(category: NotificationCategory): Boolean = loadingCategories.contains(category)
 
+    fun loadingMore(category: NotificationCategory): Boolean =
+        loadingMoreCategories.contains(category)
+
     fun errorOf(category: NotificationCategory): String? = errorByCategory[category]
 
     fun totalOf(category: NotificationCategory): Int =
         totalByCategory[category] ?: itemsOf(category).size
+
+    fun hasMore(category: NotificationCategory): Boolean =
+        hasMoreByCategory[category] == true
+
+    fun pageOf(category: NotificationCategory): Int =
+        pageByCategory[category] ?: 1
 }
 
 class NotificationViewModel(
@@ -1502,21 +1608,27 @@ class NotificationViewModel(
             it.copy(
                 category = category,
                 loadingCategories = it.loadingCategories + category,
+                loadingMoreCategories = it.loadingMoreCategories - category,
                 errorByCategory = it.errorByCategory - category,
             )
         }
         viewModelScope.launch {
             // 先出缓存：通知页是「看一眼就走」的地方，冷启动不该先看到空白。
-            runCatching { repository.load(type = category.key, status = "all", cacheOnly = true) }
+            runCatching {
+                repository.load(type = category.key, status = "all", page = 1, cacheOnly = true)
+            }
                 .getOrNull()
                 ?.takeIf { it.items.isNotEmpty() }
                 ?.let { cached ->
                     _state.update { state ->
                         if (state.itemsOf(category).isEmpty()) {
-                            state.copy(
-                                loadingCategories = state.loadingCategories - category,
-                                itemsByCategory = state.itemsByCategory + (category to cached.items),
-                                totalByCategory = state.totalByCategory + (category to cached.items.size),
+                            state.withNotificationPage(
+                                category = category,
+                                items = cached.items,
+                                pagination = cached.pagination,
+                                page = 1,
+                                append = false,
+                                stillLoading = true,
                             )
                         } else {
                             state
@@ -1524,15 +1636,16 @@ class NotificationViewModel(
                     }
                 }
             try {
-                val page = repository.load(type = category.key, status = "all")
+                val page = repository.load(type = category.key, status = "all", page = 1)
                 val unread = runCatching { repository.loadUnreadCount() }
                     .getOrDefault(_state.value.unreadCount)
                 _state.update {
-                    it.copy(
-                        loadingCategories = it.loadingCategories - category,
-                        itemsByCategory = it.itemsByCategory + (category to page.items),
-                        totalByCategory = it.totalByCategory +
-                            (category to (page.pagination?.total ?: page.items.size)),
+                    it.withNotificationPage(
+                        category = category,
+                        items = page.items,
+                        pagination = page.pagination,
+                        page = 1,
+                        append = false,
                         unreadCount = unread,
                     )
                 }
@@ -1541,6 +1654,42 @@ class NotificationViewModel(
                     it.copy(
                         loadingCategories = it.loadingCategories - category,
                         errorByCategory = it.errorByCategory + (category to readableError(error)),
+                    )
+                }
+            }
+        }
+    }
+
+    fun loadMore(category: NotificationCategory = _state.value.category) {
+        val current = _state.value
+        if (current.requiresLogin) return
+        if (current.loading(category) || current.loadingMore(category) || !current.hasMore(category)) {
+            return
+        }
+        val next = current.pageOf(category) + 1
+        _state.update {
+            it.copy(loadingMoreCategories = it.loadingMoreCategories + category)
+        }
+        viewModelScope.launch {
+            try {
+                val page = repository.load(type = category.key, status = "all", page = next)
+                _state.update { state ->
+                    val merged = (state.itemsOf(category) + page.items)
+                        .distinctBy { it.id }
+                    state.withNotificationPage(
+                        category = category,
+                        items = merged,
+                        pagination = page.pagination,
+                        page = next,
+                        append = true,
+                        pageItemCount = page.items.size,
+                    )
+                }
+            } catch (_: Exception) {
+                _state.update {
+                    it.copy(
+                        loadingMoreCategories = it.loadingMoreCategories - category,
+                        hasMoreByCategory = it.hasMoreByCategory + (category to false),
                     )
                 }
             }
@@ -1564,6 +1713,25 @@ class NotificationViewModel(
     }
 }
 
+private fun NotificationUiState.withNotificationPage(
+    category: NotificationCategory,
+    items: List<NotificationItem>,
+    pagination: Pagination?,
+    page: Int,
+    @Suppress("UNUSED_PARAMETER") append: Boolean,
+    pageItemCount: Int = items.size,
+    unreadCount: Int = this.unreadCount,
+    stillLoading: Boolean = false,
+): NotificationUiState = copy(
+    loadingCategories = if (stillLoading) loadingCategories else loadingCategories - category,
+    loadingMoreCategories = loadingMoreCategories - category,
+    itemsByCategory = itemsByCategory + (category to items),
+    totalByCategory = totalByCategory + (category to (pagination?.total ?: items.size)),
+    pageByCategory = pageByCategory + (category to (pagination?.page ?: page)),
+    hasMoreByCategory = hasMoreByCategory + (category to pagination.hasNext(pageItemCount)),
+    unreadCount = unreadCount,
+)
+
 data class ProfileUiState(
     val profile: MeProfile? = null,
     val membership: Membership = Membership(),
@@ -1586,14 +1754,21 @@ data class ProfileUiState(
     val myFollowers: List<UserBrief> = emptyList(),
     val myFollowing: List<UserBrief> = emptyList(),
     val myLoaded: Set<UserSection> = emptySet(),
+    val myPageBySection: Map<UserSection, Int> = emptyMap(),
+    val myHasMoreBySection: Map<UserSection, Boolean> = emptyMap(),
     val myLoadingSection: UserSection? = null,
+    val myLoadingMore: Boolean = false,
     val myError: String? = null,
-)
+) {
+    fun myHasMore(section: UserSection): Boolean = myHasMoreBySection[section] == true
+
+    fun myPage(section: UserSection): Int = myPageBySection[section] ?: 1
+}
 
 class ProfileViewModel(
     private val repository: ProfileRepository,
     private val userRepository: UserRepository,
-    session: SessionManager,
+    private val session: SessionManager,
 ) : ViewModel() {
     // 与聊天室同一个坑：首帧先按真实登录态初始化，避免「我的」页闪一下未登录。
     private val _state = MutableStateFlow(
@@ -1716,15 +1891,17 @@ class ProfileViewModel(
                 ?.takeIf { it.isNotBlank() }
                 ?.let { runCatching { repository.loadPublicUser(it) }.getOrNull() }
             if (_state.value.requiresLogin) return@launch
+            val merged = profile?.let { base ->
+                // cardBg 与在线状态只在公开资料接口里；取不到就保持空，封面降级为纯色。
+                publicProfile?.let {
+                    base.copy(cardBg = it.cardBg, online = it.online)
+                } ?: base
+            }
+            merged?.userAvatarUrl?.takeIf { it.isNotBlank() }?.let { session.updateActiveAvatar(it) }
             _state.update {
                 it.copy(
                     loading = false,
-                    profile = profile?.let { base ->
-                        // cardBg 与在线状态只在公开资料接口里；取不到就保持空，封面降级为纯色。
-                        publicProfile?.let {
-                            base.copy(cardBg = it.cardBg, online = it.online)
-                        } ?: base
-                    },
+                    profile = merged,
                     checkin = runCatching { repository.loadCheckin() }
                         .getOrDefault(CheckinStatus()),
                     medals = runCatching { repository.loadMedals() }
@@ -1752,55 +1929,126 @@ class ProfileViewModel(
             return
         }
         if (current.myLoadingSection == section) return
-        _state.update { it.copy(mySection = section, myLoadingSection = section, myError = null) }
-        viewModelScope.launch {
-            try {
-                when (section) {
-                    UserSection.Articles -> {
-                        val page = userRepository.loadArticles(userName)
-                        _state.update {
-                            it.copy(myArticles = page.articles)
+        _state.update {
+            it.copy(
+                mySection = section,
+                myLoadingSection = section,
+                myLoadingMore = false,
+                myError = null,
+                myPageBySection = it.myPageBySection + (section to 1),
+                myHasMoreBySection = it.myHasMoreBySection + (section to false),
+            )
+        }
+        viewModelScope.launch { fetchMySectionPage(userName, section, page = 1, append = false) }
+    }
+
+    fun loadMoreMySection() {
+        val current = _state.value
+        val section = current.mySection
+        val userName = current.profile?.userName?.takeIf { it.isNotBlank() } ?: return
+        if (current.myLoadingSection != null || current.myLoadingMore || !current.myHasMore(section)) return
+        val next = current.myPage(section) + 1
+        _state.update { it.copy(myLoadingMore = true, myError = null) }
+        viewModelScope.launch { fetchMySectionPage(userName, section, page = next, append = true) }
+    }
+
+    private suspend fun fetchMySectionPage(
+        userName: String,
+        section: UserSection,
+        page: Int,
+        append: Boolean,
+    ) {
+        try {
+            when (section) {
+                UserSection.Articles -> {
+                    val result = userRepository.loadArticles(userName, page = page)
+                    _state.update {
+                        val merged = if (append) {
+                            (it.myArticles + result.articles).distinctBy { row -> row.id }
+                        } else {
+                            result.articles
                         }
-                    }
-                    UserSection.Breezemoons -> {
-                        val page = userRepository.loadBreezemoons(userName)
-                        _state.update { it.copy(myBreezemoons = page.items) }
-                    }
-                    UserSection.Comments -> {
-                        val page = userRepository.loadComments(userName)
-                        _state.update { it.copy(myComments = page.items) }
-                    }
-                    UserSection.Followers -> {
-                        val page = userRepository.loadFollowers(userName)
-                        _state.update { it.copy(myFollowers = page.users) }
-                    }
-                    UserSection.Following -> {
-                        val page = userRepository.loadFollowing(userName)
-                        _state.update { it.copy(myFollowing = page.users) }
+                        it.copy(myArticles = merged).withMyPage(section, result.pagination, result.articles.size, page)
                     }
                 }
-                _state.update { state ->
-                    val loaded = state.copy(myLoaded = state.myLoaded + section)
-                    // 切换分区时旧请求可能晚到，不能把新分区的 loading 标志清掉。
-                    if (state.myLoadingSection == section) {
-                        loaded.copy(myLoadingSection = null)
+                UserSection.Breezemoons -> {
+                    val result = userRepository.loadBreezemoons(userName, page = page)
+                    _state.update {
+                        val merged = if (append) {
+                            (it.myBreezemoons + result.items).distinctBy { row -> row.id }
+                        } else {
+                            result.items
+                        }
+                        it.copy(myBreezemoons = merged).withMyPage(section, result.pagination, result.items.size, page)
+                    }
+                }
+                UserSection.Comments -> {
+                    val result = userRepository.loadComments(userName, page = page)
+                    _state.update {
+                        val merged = if (append) {
+                            (it.myComments + result.items).distinctBy { row -> row.id }
+                        } else {
+                            result.items
+                        }
+                        it.copy(myComments = merged).withMyPage(section, result.pagination, result.items.size, page)
+                    }
+                }
+                UserSection.Followers -> {
+                    val result = userRepository.loadFollowers(userName, page = page)
+                    _state.update {
+                        val merged = if (append) {
+                            (it.myFollowers + result.users).distinctBy { row -> row.id }
+                        } else {
+                            result.users
+                        }
+                        it.copy(myFollowers = merged).withMyPage(section, result.pagination, result.users.size, page)
+                    }
+                }
+                UserSection.Following -> {
+                    val result = userRepository.loadFollowing(userName, page = page)
+                    _state.update {
+                        val merged = if (append) {
+                            (it.myFollowing + result.users).distinctBy { row -> row.id }
+                        } else {
+                            result.users
+                        }
+                        it.copy(myFollowing = merged).withMyPage(section, result.pagination, result.users.size, page)
+                    }
+                }
+            }
+            _state.update { state ->
+                val loaded = state.copy(
+                    myLoaded = state.myLoaded + section,
+                    myLoadingMore = false,
+                )
+                if (state.myLoadingSection == section) loaded.copy(myLoadingSection = null) else loaded
+            }
+        } catch (error: Exception) {
+            _state.update { state ->
+                val failed = state.copy(
+                    myError = if (append) state.myError else readableError(error),
+                    myLoadingMore = false,
+                    myHasMoreBySection = if (append) {
+                        state.myHasMoreBySection + (section to false)
                     } else {
-                        loaded
-                    }
-                }
-            } catch (error: Exception) {
-                _state.update { state ->
-                    val failed = state.copy(myError = readableError(error))
-                    if (state.myLoadingSection == section) {
-                        failed.copy(myLoadingSection = null)
-                    } else {
-                        failed
-                    }
-                }
+                        state.myHasMoreBySection
+                    },
+                )
+                if (state.myLoadingSection == section) failed.copy(myLoadingSection = null) else failed
             }
         }
     }
 }
+
+private fun ProfileUiState.withMyPage(
+    section: UserSection,
+    pagination: Pagination?,
+    pageItemCount: Int,
+    page: Int,
+): ProfileUiState = copy(
+    myPageBySection = myPageBySection + (section to (pagination?.page ?: page)),
+    myHasMoreBySection = myHasMoreBySection + (section to pagination.hasNext(pageItemCount)),
+)
 
 data class ShellUiState(
     val tab: AppTab = AppTab.Chat,
@@ -2036,8 +2284,12 @@ data class UserProfileUiState(
     val followers: List<UserBrief> = emptyList(),
     val following: List<UserBrief> = emptyList(),
     val totals: Map<UserSection, Int> = emptyMap(),
+    /** 当前分区已加载到第几页；翻页续拉。 */
+    val sectionPage: Int = 1,
+    val sectionHasMore: Boolean = false,
     val loadingProfile: Boolean = false,
     val loadingSection: Boolean = false,
+    val loadingMore: Boolean = false,
     val profileError: String? = null,
     val sectionError: String? = null,
 )
@@ -2085,70 +2337,161 @@ class UserProfileViewModel(
                 UserSection.Followers -> current.followers.isNotEmpty()
                 UserSection.Following -> current.following.isNotEmpty()
             }
-            if (loaded) return
+            if (loaded) {
+                if (current.section != section) _state.update { it.copy(section = section) }
+                return
+            }
         }
-        _state.update { it.copy(section = section, loadingSection = true, sectionError = null) }
+        _state.update {
+            it.copy(
+                section = section,
+                loadingSection = true,
+                loadingMore = false,
+                sectionError = null,
+                sectionPage = 1,
+                sectionHasMore = false,
+            )
+        }
+        viewModelScope.launch { fetchSectionPage(userName, section, page = 1, append = false) }
+    }
+
+    fun loadMore() {
+        val current = _state.value
+        val userName = current.userName
+        if (userName.isBlank()) return
+        if (current.loadingSection || current.loadingMore || !current.sectionHasMore) return
+        val next = current.sectionPage + 1
+        _state.update { it.copy(loadingMore = true, sectionError = null) }
         viewModelScope.launch {
-            try {
-                when (section) {
-                    UserSection.Articles -> {
-                        val page = repository.loadArticles(userName)
-                        _state.update {
-                            it.copy(
-                                loadingSection = false,
-                                articles = page.articles,
-                                totals = it.totals + (section to (page.pagination?.total ?: page.articles.size)),
-                            )
+            fetchSectionPage(userName, current.section, page = next, append = true)
+        }
+    }
+
+    private suspend fun fetchSectionPage(
+        userName: String,
+        section: UserSection,
+        page: Int,
+        append: Boolean,
+    ) {
+        try {
+            when (section) {
+                UserSection.Articles -> {
+                    val result = repository.loadArticles(userName, page = page)
+                    _state.update {
+                        if (it.section != section) return@update it
+                        val merged = if (append) {
+                            (it.articles + result.articles).distinctBy { row -> row.id }
+                        } else {
+                            result.articles
                         }
-                    }
-                    UserSection.Breezemoons -> {
-                        val page = repository.loadBreezemoons(userName)
-                        _state.update {
-                            it.copy(
-                                loadingSection = false,
-                                breezemoons = page.items,
-                                totals = it.totals + (section to (page.pagination?.total ?: page.items.size)),
-                            )
-                        }
-                    }
-                    UserSection.Comments -> {
-                        val page = repository.loadComments(userName)
-                        _state.update {
-                            it.copy(
-                                loadingSection = false,
-                                comments = page.items,
-                                totals = it.totals + (section to (page.pagination?.total ?: page.items.size)),
-                            )
-                        }
-                    }
-                    UserSection.Followers -> {
-                        val page = repository.loadFollowers(userName)
-                        _state.update {
-                            it.copy(
-                                loadingSection = false,
-                                followers = page.users,
-                                totals = it.totals + (section to (page.pagination?.total ?: page.users.size)),
-                            )
-                        }
-                    }
-                    UserSection.Following -> {
-                        val page = repository.loadFollowing(userName)
-                        _state.update {
-                            it.copy(
-                                loadingSection = false,
-                                following = page.users,
-                                totals = it.totals + (section to (page.pagination?.total ?: page.users.size)),
-                            )
-                        }
+                        it.copy(
+                            loadingSection = false,
+                            loadingMore = false,
+                            articles = merged,
+                            sectionPage = result.pagination?.page ?: page,
+                            sectionHasMore = result.pagination.hasNext(result.articles.size),
+                            totals = it.totals + (section to (result.pagination?.total ?: merged.size)),
+                        )
                     }
                 }
-            } catch (error: Exception) {
-                _state.update {
-                    it.copy(loadingSection = false, sectionError = readableError(error))
+                UserSection.Breezemoons -> {
+                    val result = repository.loadBreezemoons(userName, page = page)
+                    _state.update {
+                        if (it.section != section) return@update it
+                        val merged = if (append) {
+                            (it.breezemoons + result.items).distinctBy { row -> row.id }
+                        } else {
+                            result.items
+                        }
+                        it.copy(
+                            loadingSection = false,
+                            loadingMore = false,
+                            breezemoons = merged,
+                            sectionPage = result.pagination?.page ?: page,
+                            sectionHasMore = result.pagination.hasNext(result.items.size),
+                            totals = it.totals + (section to (result.pagination?.total ?: merged.size)),
+                        )
+                    }
                 }
+                UserSection.Comments -> {
+                    val result = repository.loadComments(userName, page = page)
+                    _state.update {
+                        if (it.section != section) return@update it
+                        val merged = if (append) {
+                            (it.comments + result.items).distinctBy { row -> row.id }
+                        } else {
+                            result.items
+                        }
+                        it.copy(
+                            loadingSection = false,
+                            loadingMore = false,
+                            comments = merged,
+                            sectionPage = result.pagination?.page ?: page,
+                            sectionHasMore = result.pagination.hasNext(result.items.size),
+                            totals = it.totals + (section to (result.pagination?.total ?: merged.size)),
+                        )
+                    }
+                }
+                UserSection.Followers -> {
+                    val result = repository.loadFollowers(userName, page = page)
+                    _state.update {
+                        if (it.section != section) return@update it
+                        val merged = if (append) {
+                            (it.followers + result.users).distinctBy { row -> row.id }
+                        } else {
+                            result.users
+                        }
+                        it.copy(
+                            loadingSection = false,
+                            loadingMore = false,
+                            followers = merged,
+                            sectionPage = result.pagination?.page ?: page,
+                            sectionHasMore = result.pagination.hasNext(result.users.size),
+                            totals = it.totals + (section to (result.pagination?.total ?: merged.size)),
+                        )
+                    }
+                }
+                UserSection.Following -> {
+                    val result = repository.loadFollowing(userName, page = page)
+                    _state.update {
+                        if (it.section != section) return@update it
+                        val merged = if (append) {
+                            (it.following + result.users).distinctBy { row -> row.id }
+                        } else {
+                            result.users
+                        }
+                        it.copy(
+                            loadingSection = false,
+                            loadingMore = false,
+                            following = merged,
+                            sectionPage = result.pagination?.page ?: page,
+                            sectionHasMore = result.pagination.hasNext(result.users.size),
+                            totals = it.totals + (section to (result.pagination?.total ?: merged.size)),
+                        )
+                    }
+                }
+            }
+        } catch (error: Exception) {
+            _state.update {
+                if (it.section != section) it
+                else it.copy(
+                    loadingSection = false,
+                    loadingMore = false,
+                    sectionError = if (append) it.sectionError else readableError(error),
+                    sectionHasMore = if (append) false else it.sectionHasMore,
+                )
             }
         }
     }
+}
+
+/** 个人页 / 我的动态列表翻页：优先看 pagination，缺字段时用本页条数兜底。 */
+private fun Pagination?.hasNext(pageItemCount: Int, pageSize: Int = 20): Boolean {
+    if (this != null) {
+        if (pageCount > 0) return page < pageCount
+        if (total > 0 && size > 0) return page * size < total
+    }
+    return pageItemCount >= pageSize
 }
 
 /** 「我的内容」八个入口。 */

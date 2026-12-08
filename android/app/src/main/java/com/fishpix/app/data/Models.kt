@@ -673,6 +673,8 @@ data class Conversation(
     val peerAvatarUrl: String = "",
     val lastMessagePreview: String = "",
     val lastMessageAt: Long = 0,
+    /** 最新一条是否自己发的；对齐 UniApp `isSelfSender`，列表预览前缀「我: 」。 */
+    val lastMessageFromMe: Boolean = false,
     val unreadCount: Int = 0,
     val available: Boolean = true,
     /** 对方在线；接口没给就 null，列表不显示在线标。 */

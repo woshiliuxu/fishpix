@@ -35,12 +35,14 @@ data class SavedAccount(
     val apiKey: String?,
     val cookies: Map<String, String>,
     val expiresAt: Long = 0L,
+    val avatarUrl: String = "",
 )
 
 /** UI 列表行：不带敏感字段。 */
 data class AccountBrief(
     val userName: String,
     val isActive: Boolean,
+    val avatarUrl: String = "",
 )
 
 class TokenStore(private val context: Context) {
@@ -175,6 +177,7 @@ class TokenStore(private val context: Context) {
                             apiKey = apiKey,
                             cookies = cookies,
                             expiresAt = obj.optLong("expiresAt", 0L),
+                            avatarUrl = obj.optString("avatarUrl").orEmpty(),
                         ),
                     )
                 }
@@ -211,6 +214,11 @@ class TokenStore(private val context: Context) {
             } else {
                 item.apiKey?.let { encrypt(it) }.orEmpty()
             }
+            val avatar = if (item.userName.equals(account.userName, ignoreCase = true)) {
+                account.avatarUrl
+            } else {
+                item.avatarUrl
+            }
             arr.put(
                 JSONObject()
                     .put("userName", item.userName)
@@ -224,7 +232,8 @@ class TokenStore(private val context: Context) {
                         } else {
                             item.expiresAt
                         },
-                    ),
+                    )
+                    .put("avatarUrl", avatar),
             )
         }
         prefs.edit().putString(KEY_ACCOUNTS, arr.toString()).commit()
@@ -246,7 +255,8 @@ class TokenStore(private val context: Context) {
                     .put("token", encToken)
                     .put("apiKey", item.apiKey?.let { encrypt(it) }.orEmpty())
                     .put("cookies", cookiesToJson(item.cookies))
-                    .put("expiresAt", item.expiresAt),
+                    .put("expiresAt", item.expiresAt)
+                    .put("avatarUrl", item.avatarUrl),
             )
         }
         prefs.edit().putString(KEY_ACCOUNTS, arr.toString()).commit()
@@ -432,10 +442,30 @@ class SessionManager(context: Context) {
         publishAccounts()
     }
 
+    /** 资料拉取后补上头像，账号列表就不用只显示用户名。 */
+    fun updateActiveAvatar(avatarUrl: String) {
+        val name = _userName.value.trim()
+        if (name.isEmpty() || avatarUrl.isBlank()) return
+        val current = tokenStore.findAccount(name)
+        val token = _token.value ?: current?.token ?: return
+        tokenStore.upsertAccount(
+            SavedAccount(
+                userName = name,
+                token = token,
+                apiKey = _apiKey.value ?: current?.apiKey,
+                cookies = tokenStore.loadCookies().ifEmpty { current?.cookies.orEmpty() },
+                expiresAt = tokenStore.readExpiresAt().takeIf { it > 0L } ?: current?.expiresAt ?: 0L,
+                avatarUrl = avatarUrl,
+            ),
+        )
+        publishAccounts()
+    }
+
     private fun syncActiveToVault() {
         val token = _token.value ?: return
         val name = _userName.value.trim()
         if (name.isEmpty()) return
+        val existingAvatar = tokenStore.findAccount(name)?.avatarUrl.orEmpty()
         tokenStore.upsertAccount(
             SavedAccount(
                 userName = name,
@@ -443,6 +473,7 @@ class SessionManager(context: Context) {
                 apiKey = _apiKey.value,
                 cookies = tokenStore.loadCookies(),
                 expiresAt = tokenStore.readExpiresAt(),
+                avatarUrl = existingAvatar,
             ),
         )
     }
@@ -453,6 +484,7 @@ class SessionManager(context: Context) {
             AccountBrief(
                 userName = it.userName,
                 isActive = active.isNotBlank() && it.userName.equals(active, ignoreCase = true),
+                avatarUrl = it.avatarUrl,
             )
         }
     }

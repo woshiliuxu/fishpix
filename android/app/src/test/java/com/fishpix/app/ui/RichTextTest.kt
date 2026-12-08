@@ -52,6 +52,15 @@ class RichTextTest {
             "[加粗](https://x.test)",
             normalizeRichText("""<a href="https://x.test"><b>加粗</b></a>"""),
         )
+        // 空链 / 裸 URL 文案：优先 title，再退到「查看文章」，不把 URL 当标题。
+        assertEquals(
+            "[冬日小记](https://fishpi.cn/article/1)",
+            normalizeRichText("""<a href="https://fishpi.cn/article/1" title="冬日小记"></a>"""),
+        )
+        assertEquals(
+            "[查看文章](https://fishpi.cn/article/1)",
+            normalizeRichText("""<a href="https://fishpi.cn/article/1">https://fishpi.cn/article/1</a>"""),
+        )
     }
 
     @Test

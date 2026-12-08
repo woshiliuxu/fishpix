@@ -3,6 +3,7 @@ package com.fishpix.app.ui
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -29,6 +30,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -249,6 +251,24 @@ fun MedalImage(
     )
 }
 
+/** 翻页列表到底提示：和「正在加载…」区分开，别让人以为还没刷出来。 */
+const val ListEndHintText = "摸到底了，下面真没有了"
+
+@Composable
+fun ListEndHint(
+    modifier: Modifier = Modifier,
+) {
+    Text(
+        text = ListEndHintText,
+        style = MaterialTheme.typography.labelSmall,
+        color = GlasmioTheme.colors.tertiaryContent,
+        textAlign = TextAlign.Center,
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+    )
+}
+
 @Composable
 fun LoadingPanel(
     message: String = "正在加载…",
@@ -405,11 +425,31 @@ fun <T> PlainSegmentedControl(
     modifier: Modifier = Modifier,
 ) {
     val colors = GlasmioTheme.colors
+    var dragAccum by remember { mutableFloatStateOf(0f) }
     Row(
         modifier = modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(13.dp))
             .background(colors.systemGray5.copy(alpha = 0.55f))
+            .pointerInput(items, selected) {
+                detectHorizontalDragGestures(
+                    onDragStart = { dragAccum = 0f },
+                    onHorizontalDrag = { _, dx -> dragAccum += dx },
+                    onDragEnd = {
+                        val index = items.indexOfFirst { it.first == selected }
+                        if (index < 0) return@detectHorizontalDragGestures
+                        val threshold = 36f
+                        when {
+                            dragAccum <= -threshold && index < items.lastIndex ->
+                                onSelected(items[index + 1].first)
+                            dragAccum >= threshold && index > 0 ->
+                                onSelected(items[index - 1].first)
+                        }
+                        dragAccum = 0f
+                    },
+                    onDragCancel = { dragAccum = 0f },
+                )
+            }
             .padding(3.dp),
     ) {
         items.forEach { (key, label) ->

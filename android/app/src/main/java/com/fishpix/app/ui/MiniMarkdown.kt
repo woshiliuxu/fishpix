@@ -122,7 +122,11 @@ internal fun parseMiniBlocks(source: String): List<MiniBlock> {
                 flushParagraph()
                 val quoted = mutableListOf<String>()
                 while (i < lines.size && lines[i].trimStart().startsWith(">")) {
-                    val body = lines[i].trimStart().removePrefix(">").trimStart()
+                    // 多重引用：把连续的 `>` 剥干净，只留正文，避免 `>>` 在气泡里堆竖线。
+                    var body = lines[i].trimStart()
+                    while (body.startsWith(">")) {
+                        body = body.removePrefix(">").trimStart()
+                    }
                     quoted += body
                     i++
                 }
@@ -133,7 +137,15 @@ internal fun parseMiniBlocks(source: String): List<MiniBlock> {
             HeadingMark.matches(trimmed) -> {
                 flushParagraph()
                 val match = HeadingMark.find(trimmed)!!
-                out += MiniBlock.Heading(match.groupValues[1].length, match.groupValues[2].trim())
+                val level = match.groupValues[1].length
+                val headingText = match.groupValues[2].trim()
+                // 聊天室引用头：`##### 引用 @昵称 [↩](...)` → 收成一行引用元信息。
+                val quoteMeta = Regex("""^引用\s+@(.+?)(?:\s+\[↩].*)?$""").find(headingText)
+                if (level >= 5 && quoteMeta != null) {
+                    out += MiniBlock.Quote(listOf("引用 @${quoteMeta.groupValues[1].trim()}"))
+                } else {
+                    out += MiniBlock.Heading(level, headingText)
+                }
                 i++
             }
 
@@ -323,10 +335,21 @@ private fun parseInline(text: String): List<Inline> {
                     val end = text.indexOf(')', close + 2)
                     if (end > 0) {
                         flush()
-                        nodes += Inline.Link(
-                            parseInline(text.substring(i + 1, close)),
-                            miniAbsoluteUrl(text.substring(close + 2, end)),
-                        )
+                        val rawTarget = text.substring(close + 2, end).trim()
+                        // 兼容 `[文](url "title")`：标题只作文案兜底，不拼进 URL。
+                        val urlPart = rawTarget.substringBefore(' ').ifBlank { rawTarget }
+                        val mdTitle = Regex("""^[^"']+\s+["']([^"']+)["']\s*$""")
+                            .find(rawTarget)?.groupValues?.get(1).orEmpty()
+                        val children = parseInline(text.substring(i + 1, close))
+                        val labelEmpty = children.isEmpty() ||
+                            children.all { it is Inline.Plain && it.text.isBlank() }
+                        val linkChildren = when {
+                            !labelEmpty -> children
+                            mdTitle.isNotBlank() -> listOf(Inline.Plain(mdTitle))
+                            urlPart.contains("/article/") -> listOf(Inline.Plain("查看文章"))
+                            else -> listOf(Inline.Plain("打开链接"))
+                        }
+                        nodes += Inline.Link(linkChildren, miniAbsoluteUrl(urlPart.trim()))
                         i = end + 1
                     } else {
                         plain.append(c); i++
@@ -343,7 +366,13 @@ private fun parseInline(text: String): List<Inline> {
                 }
                 val url = text.substring(i, end).trimEnd('.', ',', ';', ')', ']', '}')
                 flush()
-                nodes += Inline.Link(listOf(Inline.Plain(url)), url)
+                val label = when {
+                    url.contains("/article/") -> "查看文章"
+                    url.contains("/member/") -> "查看用户"
+                    url.contains("breezemoon") -> "清风明月"
+                    else -> url
+                }
+                nodes += Inline.Link(listOf(Inline.Plain(label)), url)
                 i = i + url.length
             }
 
@@ -470,13 +499,23 @@ private fun buildMiniParts(
             is MiniBlock.Quote -> {
                 separator()
                 val muted = SpanStyle(color = bodyColor.copy(alpha = 0.72f))
+                val metaStyle = SpanStyle(
+                    color = bodyColor.copy(alpha = 0.62f),
+                    fontWeight = FontWeight.Medium,
+                )
                 block.lines.forEachIndexed { lineIndex, line ->
                     if (lineIndex > 0) builder.append('\n')
                     val start = builder.length
-                    builder.append("│ ")
-                    appendInline(line)
-                    // 竖线 + 文字整体压暗一档；深色下同样成立。
-                    builder.addStyle(muted, start, builder.length)
+                    val isMeta = lineIndex == 0 && line.startsWith("引用 @")
+                    if (isMeta) {
+                        builder.append("⌜ ")
+                        appendInline(line)
+                        builder.addStyle(metaStyle, start, builder.length)
+                    } else {
+                        builder.append("│ ")
+                        appendInline(line)
+                        builder.addStyle(muted, start, builder.length)
+                    }
                 }
             }
 
@@ -604,8 +643,18 @@ internal fun MiniMarkdown(
     blockSpacing: Dp = 8.dp,
     headingScale: Float = 1.25f,
     showImages: Boolean = false,
+    /** 图片最大高度；评论表情建议 ≤120.dp（对齐 UniApp 评论表情约 100px）。 */
     imageMaxHeight: Dp = 520.dp,
+    /**
+     * 图片最大宽度。评论区传有限值，避免表情 `fillMaxWidth` 撑满屏；
+     * 文章正文保持 [Dp.Unspecified] 走通栏。
+     */
+    imageMaxWidth: Dp = Dp.Unspecified,
+    /** 图片最小边，避免极小图点不到。 */
+    imageMinSize: Dp = 28.dp,
     onImageClick: ((String) -> Unit)? = null,
+    /** 覆盖默认「直接浏览器打开」；文章页用来做站内跳转 / 外链确认。 */
+    onOpenLink: ((String) -> Unit)? = null,
 ) {
     val colors = GlasmioTheme.colors
     val linkColor = colors.accent
@@ -617,8 +666,12 @@ internal fun MiniMarkdown(
         )
     }
     val uriHandler = LocalUriHandler.current
-    val onOpen: (String) -> Unit = remember(uriHandler) {
-        { url -> runCatching { uriHandler.openUri(miniAbsoluteUrl(url)) } }
+    val onOpen: (String) -> Unit = remember(uriHandler, onOpenLink) {
+        { url ->
+            val abs = miniAbsoluteUrl(url)
+            if (onOpenLink != null) onOpenLink(abs)
+            else runCatching { uriHandler.openUri(abs) }
+        }
     }
     val blocks = remember(text) { parseMiniBlocks(text) }
     // 纯文本消息（没有粗体/链接/列表/引用/代码）直接用 String 渲染：
@@ -656,21 +709,33 @@ internal fun MiniMarkdown(
                     color = color,
                     modifier = if (index == visible.lastIndex) Modifier else Modifier.padding(bottom = blockSpacing),
                 )
-                is MiniPart.ImagePart -> AsyncImage(
-                    model = part.url,
-                    contentDescription = part.alt.takeIf { it.isNotBlank() },
-                    contentScale = ContentScale.FillWidth,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(bottom = if (index == visible.lastIndex) 0.dp else blockSpacing)
-                        .heightIn(max = imageMaxHeight)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(colors.systemGray5)
-                        .then(
-                            if (onImageClick != null) Modifier.clickable { onImageClick(part.url) }
-                            else Modifier
-                        ),
-                )
+                is MiniPart.ImagePart -> {
+                    val cappedWidth = imageMaxWidth != Dp.Unspecified
+                    AsyncImage(
+                        model = part.url,
+                        contentDescription = part.alt.takeIf { it.isNotBlank() },
+                        contentScale = if (cappedWidth) ContentScale.Fit else ContentScale.FillWidth,
+                        modifier = Modifier
+                            .then(
+                                if (cappedWidth) {
+                                    Modifier
+                                        .widthIn(min = imageMinSize, max = imageMaxWidth)
+                                        .heightIn(min = imageMinSize, max = imageMaxHeight)
+                                } else {
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = imageMinSize, max = imageMaxHeight)
+                                },
+                            )
+                            .padding(bottom = if (index == visible.lastIndex) 0.dp else blockSpacing)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(colors.systemGray5)
+                            .then(
+                                if (onImageClick != null) Modifier.clickable { onImageClick(part.url) }
+                                else Modifier
+                            ),
+                    )
+                }
             }
         }
     }
