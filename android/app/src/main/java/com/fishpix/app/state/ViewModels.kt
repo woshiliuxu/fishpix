@@ -3926,6 +3926,13 @@ data class UpdateUiState(
     val downloadFailed: Boolean = false,
     /** 已下载但缺「安装未知应用」权限。 */
     val needInstallPermission: Boolean = false,
+    /**
+     * 更新说明卡片是否盖在界面上。
+     * 点「立即下载」后收起，后台继续下；失败 / 需要权限时再弹出。
+     */
+    val promptVisible: Boolean = false,
+    /** 一次性轻提示（如下载已转到后台）。 */
+    val snackMessage: String? = null,
 )
 
 class UpdateViewModel(private val checker: UpdateChecker) : ViewModel() {
@@ -3934,22 +3941,19 @@ class UpdateViewModel(private val checker: UpdateChecker) : ViewModel() {
 
     val skippedVersion: String get() = checker.skippedVersion()
 
-    /** 启动检查（24h 限频）。静默失败。 */
+    /** 每次冷启动都检查；静默失败。有新版本就弹卡，点「继续摸鱼」只关本次。 */
     fun checkOnStartup(currentVersion: String) {
-        if (!checker.shouldCheckOnStartup()) return
         viewModelScope.launch {
             val info = checker.checkLatest(GitHubRepo)
             checker.markChecked()
-            if (info != null &&
-                isNewerVersion(info.versionName, currentVersion) &&
-                info.versionName != checker.skippedVersion()
-            ) {
+            if (info != null && isNewerVersion(info.versionName, currentVersion)) {
                 _state.update {
                     it.copy(
                         update = info,
                         downloadFailed = false,
                         localApkPath = null,
                         needInstallPermission = false,
+                        promptVisible = true,
                     )
                 }
             }
@@ -3974,7 +3978,13 @@ class UpdateViewModel(private val checker: UpdateChecker) : ViewModel() {
                 when {
                     info == null -> it.copy(checking = false, error = "检查失败，请确认网络后重试")
                     isNewerVersion(info.versionName, currentVersion) ->
-                        it.copy(checking = false, update = info)
+                        it.copy(
+                            checking = false,
+                            update = info,
+                            promptVisible = true,
+                            downloadFailed = false,
+                            needInstallPermission = false,
+                        )
                     else -> it.copy(checking = false, upToDate = true)
                 }
             }
@@ -3982,8 +3992,8 @@ class UpdateViewModel(private val checker: UpdateChecker) : ViewModel() {
     }
 
     /**
-     * 点「立即下载」：后台拉 APK。
-     * 没有直链 / 下载失败 → [UpdateUiState.downloadFailed]，UI 再打开 GitHub。
+     * 点「立即下载」：立刻收起说明卡，协程里后台拉 APK。
+     * 没有直链 / 下载失败 → 再弹出卡片走 GitHub；成功则自动调安装。
      */
     fun downloadUpdate() {
         val info = _state.value.update ?: return
@@ -3993,6 +4003,7 @@ class UpdateViewModel(private val checker: UpdateChecker) : ViewModel() {
             _state.update {
                 it.copy(
                     downloadFailed = true,
+                    promptVisible = true,
                     error = "没有直接下载地址，请到发布页获取",
                 )
             }
@@ -4006,6 +4017,8 @@ class UpdateViewModel(private val checker: UpdateChecker) : ViewModel() {
                 error = null,
                 localApkPath = null,
                 needInstallPermission = false,
+                promptVisible = false,
+                snackMessage = "已在后台下载，完成后会提示安装",
             )
         }
         viewModelScope.launch {
@@ -4019,6 +4032,9 @@ class UpdateViewModel(private val checker: UpdateChecker) : ViewModel() {
                             downloading = false,
                             downloadProgress = 100,
                             localApkPath = file.absolutePath,
+                            // 安装器能直接起来就不弹卡；缺权限时 installDownloaded 会再打开。
+                            promptVisible = false,
+                            snackMessage = "下载完成，正在打开安装…",
                         )
                     }
                 },
@@ -4027,7 +4043,9 @@ class UpdateViewModel(private val checker: UpdateChecker) : ViewModel() {
                         it.copy(
                             downloading = false,
                             downloadFailed = true,
+                            promptVisible = true,
                             error = err.message?.takeIf { m -> m.isNotBlank() } ?: "下载失败",
+                            snackMessage = null,
                         )
                     }
                 },
@@ -4035,25 +4053,44 @@ class UpdateViewModel(private val checker: UpdateChecker) : ViewModel() {
         }
     }
 
-    /** 下载完成后调起安装；缺权限时标记 [UpdateUiState.needInstallPermission]。 */
+    /** 下载完成后调起安装；缺权限时标记 [UpdateUiState.needInstallPermission] 并重新弹卡。 */
     fun installDownloaded(): Boolean {
         val path = _state.value.localApkPath ?: return false
         val file = java.io.File(path)
         if (!file.isFile) {
-            _state.update { it.copy(downloadFailed = true, error = "安装包丢失，请重试或去发布页") }
+            _state.update {
+                it.copy(
+                    downloadFailed = true,
+                    promptVisible = true,
+                    error = "安装包丢失，请重试或去发布页",
+                )
+            }
             return false
         }
-        if (checker.installApk(file)) return true
-        _state.update { it.copy(needInstallPermission = true) }
+        if (checker.installApk(file)) {
+            _state.update { it.copy(promptVisible = false, snackMessage = null) }
+            return true
+        }
+        _state.update {
+            it.copy(needInstallPermission = true, promptVisible = true, snackMessage = null)
+        }
         return false
     }
 
     fun openInstallPermissionSettings() = checker.openUnknownSourcesSettings()
 
+    fun consumeSnackMessage() {
+        _state.update { it.copy(snackMessage = null) }
+    }
+
     fun dismiss() {
-        _state.value.update?.versionName?.let { checker.setSkippedVersion(it) }
-        _state.update {
-            UpdateUiState(upToDate = it.upToDate)
+        // 只关卡片：后台下载不受影响；没在下载则清掉本次更新提示。
+        _state.update { state ->
+            if (state.downloading || !state.localApkPath.isNullOrBlank()) {
+                state.copy(promptVisible = false)
+            } else {
+                UpdateUiState(upToDate = state.upToDate)
+            }
         }
     }
 

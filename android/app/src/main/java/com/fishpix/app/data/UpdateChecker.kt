@@ -20,7 +20,7 @@ import kotlin.coroutines.coroutineContext
  * GitHub Releases 更新检查 + APK 下载。
  *
  * 优先应用内下载安装包；失败再让 UI 打开 [UpdateInfo.htmlUrl]。
- * 限频：启动检查 24 小时一次；关于页手动检查不受限。
+ * 启动每次都会查；关于页也可手动再查。
  */
 class UpdateChecker(private val context: Context) {
 

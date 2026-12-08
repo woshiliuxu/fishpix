@@ -374,7 +374,7 @@ fun FishPiApp(
         alertViewModel.start(container.session)
         // 私信未读数随 messages 频道信号刷新（P0-8）。
         conversationViewModel.start(container.session)
-        // 启动检查更新，24h 限频，静默失败（P0-11）。
+        // 每次打开检查更新，静默失败（P0-11）。
         updateViewModel.checkOnStartup(BuildConfig.VERSION_NAME)
     }
     LaunchedEffect(authState.isLoggedIn) {
@@ -1308,48 +1308,50 @@ fun FishPiApp(
                     )
                 }
 
-                // ── 版本提示：页内卡片；立即下载 → 失败再回落 GitHub ──
+                // ── 版本提示：点下载后收起卡片后台拉包；完成自动装，失败/缺权限再弹 ──
                 updateState.update?.let { info ->
-                    val navPad = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
                     LaunchedEffect(updateState.localApkPath) {
                         val path = updateState.localApkPath ?: return@LaunchedEffect
                         if (path.isBlank()) return@LaunchedEffect
                         updateViewModel.installDownloaded()
                     }
-                    UpdateAvailableCard(
-                        versionLabel = info.versionName.removePrefix("v"),
-                        releaseNotes = info.releaseNotes,
-                        bottomOffset = navPad + 72.dp,
-                        backdrop = backdrop,
-                        downloading = updateState.downloading,
-                        downloadProgress = updateState.downloadProgress,
-                        downloadFailed = updateState.downloadFailed,
-                        needInstallPermission = updateState.needInstallPermission,
-                        statusHint = updateState.error,
-                        onDownload = { updateViewModel.downloadUpdate() },
-                        onOpenGithub = {
-                            runCatching {
-                                context.startActivity(
-                                    android.content.Intent(
-                                        android.content.Intent.ACTION_VIEW,
-                                        Uri.parse(info.htmlUrl),
-                                    ),
-                                )
-                            }
-                        },
-                        onOpenInstallPermission = {
-                            updateViewModel.openInstallPermissionSettings()
-                        },
-                        onRetryInstall = { updateViewModel.installDownloaded() },
-                        onDismiss = { updateViewModel.dismiss() },
-                    )
+                    if (updateState.promptVisible) {
+                        UpdateAvailableCard(
+                            versionLabel = info.versionName.removePrefix("v"),
+                            releaseNotes = info.releaseNotes,
+                            backdrop = backdrop,
+                            downloading = updateState.downloading,
+                            downloadProgress = updateState.downloadProgress,
+                            downloadFailed = updateState.downloadFailed,
+                            needInstallPermission = updateState.needInstallPermission,
+                            statusHint = updateState.error,
+                            onDownload = { updateViewModel.downloadUpdate() },
+                            onOpenGithub = {
+                                runCatching {
+                                    context.startActivity(
+                                        android.content.Intent(
+                                            android.content.Intent.ACTION_VIEW,
+                                            Uri.parse(info.htmlUrl),
+                                        ),
+                                    )
+                                }
+                            },
+                            onOpenInstallPermission = {
+                                updateViewModel.openInstallPermissionSettings()
+                            },
+                            onRetryInstall = { updateViewModel.installDownloaded() },
+                            onDismiss = { updateViewModel.dismiss() },
+                        )
+                    }
                 }
 
-                // 「已复制」轻提示。
-                copiedHint?.let { hint ->
+                // 轻提示：复制成功 / 更新已转后台下载。
+                val toastText = copiedHint ?: updateState.snackMessage
+                toastText?.let { hint ->
                     LaunchedEffect(hint) {
-                        kotlinx.coroutines.delay(1500)
-                        copiedHint = null
+                        kotlinx.coroutines.delay(1800)
+                        if (copiedHint == hint) copiedHint = null
+                        if (updateState.snackMessage == hint) updateViewModel.consumeSnackMessage()
                     }
                     Box(
                         modifier = Modifier

@@ -1650,7 +1650,7 @@ fun RegisterScreen(
 /**
  * 关于页：Logo、版本、检查更新、致谢 Glasmio、免责说明。
  *
- * 启动时的自动检查（24h 限频）在 FishPiApp 里触发；弹窗也由主壳画。
+ * 启动时的自动检查在 FishPiApp 里触发；弹窗也由主壳画。
  */
 @Composable
 fun AboutScreen(

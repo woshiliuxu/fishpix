@@ -6,16 +6,22 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -27,6 +33,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -159,17 +166,19 @@ private fun AlertKind.symbolName(): String = when (this) {
 }
 
 /**
- * 版本提示：页内玻璃卡片，**不是** Dialog / BottomSheet。
+ * 版本提示：页内居中玻璃卡片，**不是**系统 Dialog / BottomSheet。
  *
  * 李跳跳靠无障碍扫文案：默认关键字含「跳过」；社区规则里大量
  * `id=发现新版本` → 点「稍后 / 取消 / 下次再说」。所以这里刻意避开这些词，
  * 也不走独立弹窗窗口，降低被当成广告关掉的概率。
+ *
+ * 外层必须 `fillMaxSize` 再 `Center`：以前只 `fillMaxWidth`，在 overlay 里
+ * 默认贴顶，看起来像「更新条」而不是居中卡片。
  */
 @Composable
 fun UpdateAvailableCard(
     versionLabel: String,
     releaseNotes: String,
-    bottomOffset: Dp,
     backdrop: LayerBackdrop,
     downloading: Boolean,
     downloadProgress: Int,
@@ -182,47 +191,84 @@ fun UpdateAvailableCard(
     onRetryInstall: () -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
+    /** @deprecated 居中后不再使用；保留参数避免调用方一次性改崩。 */
+    bottomOffset: Dp = 0.dp,
 ) {
+    val notes = remember(releaseNotes) { formatUpdateReleaseNotes(releaseNotes) }
+    val bodyText = when {
+        downloading -> "正在下载安装包… $downloadProgress%"
+        needInstallPermission -> "请先允许安装未知应用，然后再点一次安装。"
+        downloadFailed -> statusHint?.ifBlank { null }
+            ?: "下载失败，可改从 GitHub 发布页获取。"
+        notes.isNotBlank() -> notes
+        else -> "可直接下载安装；若失败再去网页获取。"
+    }
+    val notesScrollable = !downloading && !needInstallPermission && !downloadFailed && notes.isNotBlank()
+
     Box(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(start = 12.dp, end = 12.dp, bottom = bottomOffset),
-        contentAlignment = Alignment.BottomCenter,
+        modifier = modifier.fillMaxSize(),
+        contentAlignment = Alignment.Center,
     ) {
+        // 遮罩只负责压暗，点空白处关掉卡片（下载已改后台，不挡操作）。
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.28f))
+                .clickable(onClick = onDismiss),
+        )
         GlassSurface(
             backdrop = backdrop,
             shape = RoundedCornerShape(22.dp),
-            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 28.dp)
+                .heightIn(max = 520.dp)
+                .clip(RoundedCornerShape(22.dp))
+                // 吃掉卡片上的点击，避免穿透到后面的遮罩把弹层关掉。
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = {},
+                ),
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                    .padding(horizontal = 18.dp, vertical = 16.dp),
             ) {
                 Text(
                     text = "FishPiX $versionLabel 已就绪",
                     style = MaterialTheme.typography.bodyMedium,
-                    fontSize = 15.sp,
+                    fontSize = 16.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = GlasmioTheme.colors.content,
                 )
-                Spacer(Modifier.size(6.dp))
-                Text(
-                    text = when {
-                        downloading -> "正在下载安装包… $downloadProgress%"
-                        needInstallPermission -> "请先允许安装未知应用，然后再点一次安装。"
-                        downloadFailed -> statusHint?.ifBlank { null }
-                            ?: "下载失败，可改从 GitHub 发布页获取。"
-                        releaseNotes.isNotBlank() -> releaseNotes.take(500)
-                        else -> "可直接下载安装；若失败再去网页获取。"
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    fontSize = 12.sp,
-                    color = GlasmioTheme.colors.secondaryContent,
-                    maxLines = 6,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Spacer(Modifier.size(12.dp))
+                Spacer(Modifier.size(10.dp))
+                if (notesScrollable) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 96.dp, max = 320.dp)
+                            .verticalScroll(rememberScrollState()),
+                    ) {
+                        Text(
+                            text = bodyText,
+                            style = MaterialTheme.typography.bodySmall,
+                            fontSize = 13.sp,
+                            lineHeight = 20.sp,
+                            color = GlasmioTheme.colors.secondaryContent,
+                        )
+                    }
+                } else {
+                    Text(
+                        text = bodyText,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontSize = 13.sp,
+                        lineHeight = 20.sp,
+                        color = GlasmioTheme.colors.secondaryContent,
+                    )
+                }
+                Spacer(Modifier.size(14.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -233,7 +279,7 @@ fun UpdateAvailableCard(
                         color = GlasmioTheme.colors.secondaryContent,
                         modifier = Modifier
                             .clip(RoundedCornerShape(18.dp))
-                            .clickable(enabled = !downloading, onClick = onDismiss)
+                            .clickable(onClick = onDismiss)
                             .padding(horizontal = 14.dp, vertical = 9.dp),
                     )
                     Spacer(Modifier.weight(1f))
@@ -289,4 +335,13 @@ fun UpdateAvailableCard(
             }
         }
     }
+}
+
+/** 去掉 Release 标题行，保留条目；方便卡片里直接读。 */
+private fun formatUpdateReleaseNotes(raw: String): String {
+    val cleaned = raw
+        .replace(Regex("""^#+\s*本版更新\s*\r?\n*""", RegexOption.MULTILINE), "")
+        .replace(Regex("""^#+\s*.+\r?\n*""", RegexOption.MULTILINE), "")
+        .trim()
+    return cleaned
 }
