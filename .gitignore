@@ -1,0 +1,45 @@
+# 非 Android 工程内容：本地参考 / 文档 / 设计稿不进仓
+.docs/
+.assets/
+.cursor/
+.diag/
+.docs/
+.shots/
+.shotsd1.png
+.tmp/
+.workbuddy/
+design-demos/
+docs/
+reference/
+MEMORY.md
+ROADMAP-3.0.md
+摸鱼派-api-v3-开发文档.json
+fishpi.png
+
+# Build / IDE
+**/build/
+**/.gradle/
+**/.kotlin/
+**/.idea/
+**/*.iml
+**/.DS_Store
+local.properties
+android/local.properties
+android/release.jks
+*.jks
+*.keystore
+
+# APK / 本地产物（出包走 GitHub Actions）
+*.apk
+*.aab
+*.ap_
+*.dex
+
+# 本机痕迹
+**/captures/
+*.log
+*.hprof
+gradle-user-home/
+**/__pycache__/
+*.pyc
+android/scripts/__pycache__/

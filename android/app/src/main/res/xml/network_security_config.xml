@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  明文流量默认仍然禁止，只对媒体主机放行。
+
+  音乐卡的封面和音频来自网易云：封面是 http://p1.music.126.net/…，
+  `music.163.com/song/media/outer/url?id=…` 还会 302 到 http://m701.music.126.net/…。
+  MediaPlayer / Coil 都受 NetworkSecurityPolicy 约束，不放行就会静默失败
+  （封面不显示、点播放报 MediaPlayer error (1,-2147483648)）。
+  摸鱼派自己的图床（file.fishpi.cn）也可能给 http 直链，一并放行。
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false" />
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="true">music.163.com</domain>
+        <domain includeSubdomains="true">126.net</domain>
+        <domain includeSubdomains="true">fishpi.cn</domain>
+    </domain-config>
+</network-security-config>

@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <!-- 拍照用的临时文件：相机应用通过 FileProvider 拿到的 content:// 会落到这里。 -->
+    <cache-path name="photo" path="photo/" />
+</paths>
