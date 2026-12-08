@@ -1282,65 +1282,41 @@ fun FishPiApp(
                     }
                 }
 
-                // ── P0-11 更新弹窗：发现新版时提示，不做应用内安装 ──
+                // ── 版本提示：页内卡片；立即下载 → 失败再回落 GitHub ──
                 updateState.update?.let { info ->
-                    GlasmioBottomSheet(
-                        onDismissRequest = { updateViewModel.dismiss() },
-                        title = "发现新版本",
-                        visible = true,
-                        fitContent = true,
-                    ) {
-                        Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
-                            Text(
-                                text = "新版本 v${info.versionName} 已发布，去 GitHub Releases 页面下载安装。",
-                                fontSize = 13.sp,
-                                color = GlasmioTheme.colors.secondaryContent,
-                            )
-                            if (info.releaseNotes.isNotBlank()) {
-                                Spacer(Modifier.height(10.dp))
-                                Text(
-                                    text = info.releaseNotes.take(500),
-                                    fontSize = 12.sp,
-                                    color = GlasmioTheme.colors.tertiaryContent,
-                                    maxLines = 8,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                            Spacer(Modifier.height(14.dp))
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.End,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(
-                                    text = "跳过此版本",
-                                    fontSize = 14.sp,
-                                    color = GlasmioTheme.colors.secondaryContent,
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(18.dp))
-                                        .background(GlasmioTheme.colors.systemGray5)
-                                        .clickable { updateViewModel.dismiss() }
-                                        .padding(horizontal = 18.dp, vertical = 9.dp),
-                                )
-                                Spacer(Modifier.width(8.dp))
-                                PlainPillButton(
-                                    text = "去下载",
-                                    onClick = {
-                                        updateViewModel.dismiss()
-                                        runCatching {
-                                            context.startActivity(
-                                                android.content.Intent(
-                                                    android.content.Intent.ACTION_VIEW,
-                                                    Uri.parse(info.htmlUrl),
-                                                ),
-                                            )
-                                        }
-                                    },
-                                )
-                            }
-                            Spacer(Modifier.height(6.dp))
-                        }
+                    val navPad = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+                    LaunchedEffect(updateState.localApkPath) {
+                        val path = updateState.localApkPath ?: return@LaunchedEffect
+                        if (path.isBlank()) return@LaunchedEffect
+                        updateViewModel.installDownloaded()
                     }
+                    UpdateAvailableCard(
+                        versionLabel = info.versionName.removePrefix("v"),
+                        releaseNotes = info.releaseNotes,
+                        bottomOffset = navPad + 72.dp,
+                        backdrop = backdrop,
+                        downloading = updateState.downloading,
+                        downloadProgress = updateState.downloadProgress,
+                        downloadFailed = updateState.downloadFailed,
+                        needInstallPermission = updateState.needInstallPermission,
+                        statusHint = updateState.error,
+                        onDownload = { updateViewModel.downloadUpdate() },
+                        onOpenGithub = {
+                            runCatching {
+                                context.startActivity(
+                                    android.content.Intent(
+                                        android.content.Intent.ACTION_VIEW,
+                                        Uri.parse(info.htmlUrl),
+                                    ),
+                                )
+                            }
+                        },
+                        onOpenInstallPermission = {
+                            updateViewModel.openInstallPermissionSettings()
+                        },
+                        onRetryInstall = { updateViewModel.installDownloaded() },
+                        onDismiss = { updateViewModel.dismiss() },
+                    )
                 }
 
                 // 「已复制」轻提示。

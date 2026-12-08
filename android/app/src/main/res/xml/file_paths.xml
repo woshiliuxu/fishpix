@@ -2,4 +2,6 @@
 <paths>
     <!-- 拍照用的临时文件：相机应用通过 FileProvider 拿到的 content:// 会落到这里。 -->
     <cache-path name="photo" path="photo/" />
+    <!-- 检查更新下载的 APK，交给系统安装器读。 -->
+    <cache-path name="updates" path="updates/" />
 </paths>

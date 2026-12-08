@@ -124,5 +124,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: android/app/build/outputs/apk/release/*.apk
-          generate_release_notes: true
+          # 更新弹窗直接展示 Release body（截取约 500 字），必须写中文用户能看懂的说明。
+          # 不要用 generate_release_notes：自动生成的是英文 commit 列表，对用户无意义。
+          body_path: android/RELEASE_NOTES.md
           fail_on_unmatched_files: true
