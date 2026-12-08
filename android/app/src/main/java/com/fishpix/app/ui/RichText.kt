@@ -25,13 +25,16 @@ private val BlockEndTag = Regex(
     RegexOption.IGNORE_CASE,
 )
 private val ImgTag = Regex(
-    """<img\b[^>]*?\bsrc\s*=\s*(?:["']([^"']+)["']|([^\s>]+))[^>]*>""",
+    """<img\b([^>]*?)\bsrc\s*=\s*(?:["']([^"']+)["']|([^\s>]+))([^>]*)>""",
     RegexOption.IGNORE_CASE,
 )
+private val ImgAltAttr = Regex("""\balt\s*=\s*["']([^"']*)["']""", RegexOption.IGNORE_CASE)
 private val AnchorTag = Regex(
-    """<a\b[^>]*?\bhref\s*=\s*["']([^"']+)["'][^>]*>([\s\S]*?)</a>""",
+    """<a\b([^>]*?)\bhref\s*=\s*["']([^"']+)["']([^>]*)>([\s\S]*?)</a>""",
     RegexOption.IGNORE_CASE,
 )
+private val AnchorTitleAttr = Regex("""\btitle\s*=\s*["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+private val ArticlePath = Regex("""(?:https?://[^/]+)?/article/([^/?#"'\s]+)""", RegexOption.IGNORE_CASE)
 private val EmbedTag = Regex(
     """<(iframe|video|audio|embed)\b[^>]*?\bsrc\s*=\s*["']([^"']+)["'][^>]*>([\s\S]*?)</\1>""",
     RegexOption.IGNORE_CASE,
@@ -64,6 +67,21 @@ private val NamedEntities = mapOf(
     "trade" to "™",
     "middot" to "·",
 )
+
+private fun escapeMdLabel(label: String): String =
+    label.replace("[", "\\[").replace("]", "\\]")
+
+private fun looksLikeUrlLabel(label: String): Boolean {
+    val t = label.trim()
+    if (t.isEmpty()) return true
+    return t.startsWith("http://", ignoreCase = true) ||
+        t.startsWith("https://", ignoreCase = true) ||
+        t.startsWith("//") ||
+        t.startsWith("fishpi.cn", ignoreCase = true) ||
+        t.startsWith("new.fishpi.cn", ignoreCase = true) ||
+        t.startsWith("/article/") ||
+        t.startsWith("/member/")
+}
 
 /** 相对路径补成绝对地址；已经是绝对地址的原样返回。`http://` 升 `https://`（清单关了明文流量）。 */
 fun absoluteUrl(url: String): String {
@@ -108,13 +126,29 @@ fun normalizeRichText(raw: String): String {
 
     // 4) 图片 / 链接转成 Markdown（引号 / 无引号 src 都吃）
     text = ImgTag.replace(text) { match ->
-        val src = match.groupValues[1].ifBlank { match.groupValues[2] }
-        "![](${absoluteUrl(src)})"
+        val attrs = match.groupValues[1] + match.groupValues[4]
+        val src = match.groupValues[2].ifBlank { match.groupValues[3] }
+        val alt = ImgAltAttr.find(attrs)?.groupValues?.get(1).orEmpty().trim()
+        "![${escapeMdLabel(alt)}](${absoluteUrl(src)})"
     }
     text = AnchorTag.replace(text) { match ->
-        val label = AnyTag.replace(match.groupValues[2], "").trim()
-        val target = absoluteUrl(match.groupValues[1])
-        if (label.isBlank()) "[$target]($target)" else "[$label]($target)"
+        val attrs = match.groupValues[1] + match.groupValues[3]
+        val target = absoluteUrl(match.groupValues[2])
+        val inner = match.groupValues[4]
+        val titleAttr = AnchorTitleAttr.find(attrs)?.groupValues?.get(1).orEmpty().trim()
+        val imgAlt = ImgAltAttr.findAll(inner).map { it.groupValues[1].trim() }
+            .firstOrNull { it.isNotBlank() }
+            .orEmpty()
+        // 先抽图片再剥标签：嵌套 <img> 时正文可能只剩空白。
+        val stripped = AnyTag.replace(inner, "").trim()
+        val label = when {
+            stripped.isNotBlank() && !looksLikeUrlLabel(stripped) -> stripped
+            titleAttr.isNotBlank() -> titleAttr
+            imgAlt.isNotBlank() -> imgAlt
+            ArticlePath.containsMatchIn(target) -> "查看文章"
+            else -> stripped.ifBlank { "打开链接" }
+        }
+        "[${escapeMdLabel(label)}]($target)"
     }
 
     // 5) 剥掉剩余标签

@@ -87,6 +87,8 @@ import com.fishpix.app.AppContainer
 import com.fishpix.app.BuildConfig
 import com.fishpix.app.data.Comment
 import com.fishpix.app.data.ChatMessage
+import com.fishpix.app.data.FishPiLinkTarget
+import com.fishpix.app.data.FishPiLinks
 import com.fishpix.app.data.ThemeMode
 import com.fishpix.app.state.BreezemoonViewModel
 import com.fishpix.app.state.CommentViewModel
@@ -134,6 +136,10 @@ import io.github.neoruaa.glasmio.glass.GlassSurface
 import io.github.neoruaa.glasmio.glass.progressiveBlurBackdrop
 import io.github.neoruaa.glasmio.icons.SfIcon
 import io.github.neoruaa.glasmio.icons.SfSymbol
+import io.github.neoruaa.glasmio.ui.GlasmioAlertButtonLayout
+import io.github.neoruaa.glasmio.ui.GlasmioAlertButtonRole
+import io.github.neoruaa.glasmio.ui.GlasmioAlertButtonSpec
+import io.github.neoruaa.glasmio.ui.GlasmioAlertDialog
 import io.github.neoruaa.glasmio.ui.GlasmioBottomSheet
 import io.github.neoruaa.glasmio.ui.GlasmioIconButton
 import io.github.neoruaa.glasmio.ui.GlasmioNavigationBar
@@ -287,6 +293,8 @@ fun FishPiApp(
     // 记录是否曾登录成功：区分「游客主动浏览」与「会话在使用中失效」。
     var wasLoggedIn by rememberSaveable { mutableStateOf(authState.isLoggedIn) }
     val detailOpen = articleState.selectedArticleId != null || articleState.detail != null
+    // 点进文章就立刻切顶栏（返回 + 右侧占位），别等正文到了才撤掉列表右上角按钮——那一下会右闪。
+    val detailChrome = detailOpen || !articleState.openingArticleId.isNullOrBlank()
     // 聊天室正在翻历史时为 true：底部导航收起，只留输入栏。
     var chatHistoryMode by remember { mutableStateOf(false) }
     // 翻历史时累计的未读条数：ChatScreen 上报，玻璃层据此决定「回到底部」圆钮的显隐。
@@ -338,8 +346,8 @@ fun FishPiApp(
     // P0-10 注册页盖在登录页上；P0-11 关于页盖在设置页上。都是纯局部路由。
     var registerVisible by remember { mutableStateOf(false) }
     var aboutVisible by remember { mutableStateOf(false) }
-    // P1 小尾巴设置弹窗（挂在设置页之上）。
-    var tailEditVisible by remember { mutableStateOf(false) }
+    // 外链安全确认：确认后再交给系统浏览器。
+    var pendingExternalUrl by remember { mutableStateOf<String?>(null) }
     // 评论发布成功（posting true→false 且无错误）自动关输入弹层。
     var commentPostingWas by remember { mutableStateOf(false) }
     // P1：签到 / 领奖结果借「已复制」同款轻提示展示。
@@ -485,7 +493,7 @@ fun FishPiApp(
     BackHandler(enabled = !loginVisible && pmDetailOpen && !detailOpen && !shellState.settingsVisible) {
         conversationViewModel.closeConversation()
     }
-    BackHandler(enabled = !loginVisible && detailOpen) {
+    BackHandler(enabled = !loginVisible && detailChrome) {
         articleViewModel.closeDetail()
     }
     // ── P0-6/8/9/11 新子页：注册在详情之后，详情开着时（盖在它们上面）返回先关详情 ──
@@ -576,6 +584,16 @@ fun FishPiApp(
         )
         // 外部链接（GitHub Release 页等）直接交给系统浏览器。
         val context = LocalContext.current
+        fun openInBrowser(url: String) {
+            runCatching {
+                context.startActivity(
+                    android.content.Intent(
+                        android.content.Intent.ACTION_VIEW,
+                        Uri.parse(url),
+                    ),
+                )
+            }
+        }
         // 别人的个人页 / 我的内容列表 / 我的动态分区页盖在主壳之上：整页，没有分类栏和搜索框。
         // 发帖 / 关于 / 清风明月都按整页子页处理（都带返回栏、都收起底部导航）；私信是底部 tab。
         val subPageOpen = shellState.viewingUser != null ||
@@ -586,12 +604,12 @@ fun FishPiApp(
             shellState.breezemoonVisible ||
             aboutVisible
         val tabsVisible = when (shellState.tab) {
-            AppTab.Articles -> !detailOpen && !subPageOpen
-            AppTab.Notifications -> !subPageOpen
+            // 文章详情是全局叠层：从通知点进帖子时同样要藏分类栏，不然 5 个 tab 会压在详情顶上。
+            AppTab.Articles, AppTab.Notifications -> !detailChrome && !subPageOpen
             else -> false
         }
         val searchVisible = shellState.searchVisible &&
-            shellState.tab == AppTab.Articles && !detailOpen && !subPageOpen
+            shellState.tab == AppTab.Articles && !detailChrome && !subPageOpen
         val top = insets.statusBar + TopBarBandHeight +
             (if (tabsVisible) PinnedTabsHeight else 0.dp) +
             (if (searchVisible) SearchFieldHeight else 0.dp) + TopBarFadeZone
@@ -604,7 +622,7 @@ fun FishPiApp(
         // 子页 / 文章详情 / 私信详情没有底部导航栏，别再为他们预留一整条导航高度。
         // 聊天翻历史时导航收起，底部只留输入栏那一份空间。
         val pmDetailOpenForPad = conversationState.activePeerId != null
-        val navBarVisible = !subPageOpen && !detailOpen && !pmDetailOpenForPad &&
+        val navBarVisible = !subPageOpen && !detailChrome && !pmDetailOpenForPad &&
             shellState.tab != AppTab.Notifications &&
             !(shellState.tab == AppTab.Chat && chatHistoryMode)
         // 输入面板 / 导航胶囊的真实高度：底部留白按实测值算。
@@ -683,6 +701,21 @@ fun FishPiApp(
             composerPanel = ComposerPanel.None
             shellViewModel.openUser(userName)
         }
+        fun handleContentLink(raw: String) {
+            when (val target = FishPiLinks.resolve(raw)) {
+                is FishPiLinkTarget.Article -> articleViewModel.openArticle(target.articleId)
+                is FishPiLinkTarget.Member -> openUser(target.userName)
+                is FishPiLinkTarget.Breezemoon -> {
+                    // 清风明月是聊天室子页：先切到聊天室再打开，避免从文章栈进不去。
+                    if (shellState.tab != AppTab.Chat) {
+                        shellViewModel.selectTab(AppTab.Chat)
+                    }
+                    shellViewModel.setBreezemoonVisible(true)
+                }
+                is FishPiLinkTarget.SiteBrowser -> openInBrowser(target.url)
+                is FishPiLinkTarget.External -> pendingExternalUrl = target.url
+            }
+        }
 
         GlasmioBackdropHost(
             modifier = modifier.fillMaxSize(),
@@ -723,6 +756,7 @@ fun FishPiApp(
                             loginRequested = true
                         },
                         onOpenUser = openUser,
+                        onOpenLink = { handleContentLink(it) },
                         onOpenMine = { shellViewModel.openMine(it) },
                         articleViewModel = articleViewModel,
                         chatViewModel = chatViewModel,
@@ -783,10 +817,15 @@ fun FishPiApp(
                             onComposerVisible = { breezemoonViewModel.setComposerVisible(it) },
                             onPost = { breezemoonViewModel.post(it) },
                             onOpenUser = openUser,
+                            onOpenLink = { handleContentLink(it) },
                             modifier = Modifier.fillMaxSize().background(fishPiBackdropColor()),
                         )
                     }
                     if (shellState.viewingUser != null) {
+                        val profile = userProfileState.profile
+                        val isSelf = profile != null &&
+                            profile.userName.isNotBlank() &&
+                            profile.userName.equals(authState.userName, ignoreCase = true)
                         UserProfileScreen(
                             state = userProfileState,
                             contentPadding = PaddingValues(top = top, bottom = bottom),
@@ -794,6 +833,8 @@ fun FishPiApp(
                             onOpenArticle = { articleViewModel.openArticle(it) },
                             onOpenUser = openUser,
                             onRetry = { userProfileViewModel.loadSection(userProfileState.section, force = true) },
+                            onLoadMore = { userProfileViewModel.loadMore() },
+                            reserveSocialActions = authState.isLoggedIn && profile != null && !isSelf,
                             modifier = Modifier.fillMaxSize().background(fishPiBackdropColor()),
                         )
                     }
@@ -816,13 +857,18 @@ fun FishPiApp(
                             onOpenArticle = { articleViewModel.openArticle(it) },
                             onOpenUser = openUser,
                             onRetry = { profileViewModel.loadMySection(section, force = true) },
+                            onLoadMore = { profileViewModel.loadMoreMySection() },
                             modifier = Modifier.fillMaxSize().background(fishPiBackdropColor()),
                         )
                     }
                     // 设置页：从「我的」右上角齿轮进来，整页子页。
                     if (shellState.settingsVisible) {
                         SettingsScreen(
-                            contentPadding = PaddingValues(top = top, bottom = bottom),
+                            // 顶距只略收一点：主壳 top 含淡出区，设置页略贴顶但不顶到玻璃里。
+                            contentPadding = PaddingValues(
+                                top = (top - 8.dp).coerceAtLeast(insets.statusBar + TopBarBandHeight + 8.dp),
+                                bottom = bottom,
+                            ),
                             themeMode = shellState.themeMode,
                             onThemeModeSelected = { shellViewModel.setThemeMode(it) },
                             renderQuality = shellState.renderQuality,
@@ -850,8 +896,6 @@ fun FishPiApp(
                                 authViewModel.beginAddAccount()
                                 loginRequested = true
                             },
-                            tailEnabled = shellState.tailEnabled,
-                            onEditTail = { tailEditVisible = true },
                             modifier = Modifier.fillMaxSize().background(fishPiBackdropColor()),
                         )
                     }
@@ -910,6 +954,7 @@ fun FishPiApp(
                             onRewardRequest = { rewardArticleConfirmVisible = true },
                             commentsJumpTick = commentsJumpTick,
                             onCapsuleVisible = { detailCapsuleVisible = it },
+                            onOpenLink = { handleContentLink(it) },
                             modifier = Modifier.fillMaxSize().background(fishPiBackdropColor()),
                         )
                     }
@@ -926,6 +971,7 @@ fun FishPiApp(
                     userProfileState = userProfileState,
                     myContentState = myContentState,
                     detailOpen = detailOpen,
+                    detailChrome = detailChrome,
                     detailTitleVisible = detailTitleVisible,
                     tabsVisible = tabsVisible,
                     searchVisible = searchVisible,
@@ -1130,19 +1176,6 @@ fun FishPiApp(
                     }
                 }
 
-                // ── P1 聊天小尾巴设置弹层：挂在设置页之上 ──
-                if (tailEditVisible) {
-                    TailEditSheet(
-                        enabled = shellState.tailEnabled,
-                        initialText = shellState.tailText,
-                        onSave = { enabled, text ->
-                            shellViewModel.setChatTail(enabled, text)
-                            tailEditVisible = false
-                        },
-                        onDismiss = { tailEditVisible = false },
-                    )
-                }
-
                 // ── P0-4 评论输入弹层：回复目标由 commentState.replyTo 驱动 ──
                 // 图片 / 表情对齐 UniApp detail.vue：插 Markdown 进正文；图传完自动发。
                 if (commentInputVisible) {
@@ -1189,97 +1222,90 @@ fun FishPiApp(
                     )
                 }
 
-                // ── P0-5 文章感谢二次确认：不可撤销、扣 15 积分 ──
+                // ── 二次确认：用 Glasmio 中间弹窗，不再用底部 sheet ──
                 if (thankArticleConfirmVisible) {
-                    GlasmioBottomSheet(
+                    GlasmioAlertDialog(
                         onDismissRequest = { thankArticleConfirmVisible = false },
                         title = "感谢文章",
+                        message = "感谢作者会从你的积分里扣 15 分送给对方，且不能撤销。确定要感谢吗？",
                         visible = true,
-                        fitContent = true,
-                    ) {
-                        Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
-                            Text(
-                                text = "感谢作者会从你的积分里扣 15 分送给对方，且不能撤销。确定要感谢吗？",
-                                fontSize = 13.sp,
-                                color = GlasmioTheme.colors.secondaryContent,
-                            )
-                            Spacer(Modifier.height(14.dp))
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.End,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(
-                                    text = "取消",
-                                    fontSize = 14.sp,
-                                    color = GlasmioTheme.colors.secondaryContent,
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(18.dp))
-                                        .background(GlasmioTheme.colors.systemGray5)
-                                        .clickable { thankArticleConfirmVisible = false }
-                                        .padding(horizontal = 18.dp, vertical = 9.dp),
-                                )
-                                Spacer(Modifier.width(8.dp))
-                                PlainPillButton(
-                                    text = "感谢 TA",
-                                    onClick = {
-                                        thankArticleConfirmVisible = false
-                                        interactionViewModel.thank()
-                                    },
-                                )
-                            }
-                            Spacer(Modifier.height(6.dp))
-                        }
-                    }
+                        buttonLayout = GlasmioAlertButtonLayout.SideBySide,
+                        buttons = listOf(
+                            GlasmioAlertButtonSpec(
+                                "取消",
+                                { thankArticleConfirmVisible = false },
+                                role = GlasmioAlertButtonRole.Cancel,
+                            ),
+                            GlasmioAlertButtonSpec(
+                                "感谢 TA",
+                                {
+                                    thankArticleConfirmVisible = false
+                                    interactionViewModel.thank()
+                                },
+                            ),
+                        ),
+                    )
                 }
 
-                // ── 打赏确认：对齐 UniApp showRewardConfirm ──
+                pendingExternalUrl?.let { pendingUrl ->
+                    val browserContext = LocalContext.current
+                    GlasmioAlertDialog(
+                        onDismissRequest = { pendingExternalUrl = null },
+                        title = "打开外部网站",
+                        message = "即将离开摸鱼派打开外部网站，请注意链接安全。\n\n$pendingUrl",
+                        visible = true,
+                        buttonLayout = GlasmioAlertButtonLayout.SideBySide,
+                        buttons = listOf(
+                            GlasmioAlertButtonSpec(
+                                "取消",
+                                { pendingExternalUrl = null },
+                                role = GlasmioAlertButtonRole.Cancel,
+                            ),
+                            GlasmioAlertButtonSpec(
+                                "仍然打开",
+                                {
+                                    pendingExternalUrl = null
+                                    runCatching {
+                                        browserContext.startActivity(
+                                            android.content.Intent(
+                                                android.content.Intent.ACTION_VIEW,
+                                                Uri.parse(pendingUrl),
+                                            ),
+                                        )
+                                    }
+                                },
+                            ),
+                        ),
+                    )
+                }
+
                 if (rewardArticleConfirmVisible) {
                     val rewardPoint = articleState.detail?.rewardPoint ?: 0
-                    GlasmioBottomSheet(
+                    GlasmioAlertDialog(
                         onDismissRequest = { rewardArticleConfirmVisible = false },
                         title = "打赏可见",
+                        message = if (rewardPoint > 0) {
+                            "打赏 ${rewardPoint} 积分后可查看隐藏内容，确定继续吗？"
+                        } else {
+                            "打赏后可查看隐藏内容，确定继续吗？"
+                        },
                         visible = true,
-                        fitContent = true,
-                    ) {
-                        Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
-                            Text(
-                                text = if (rewardPoint > 0) {
-                                    "打赏 ${rewardPoint} 积分后可查看隐藏内容，确定继续吗？"
-                                } else {
-                                    "打赏后可查看隐藏内容，确定继续吗？"
+                        buttonLayout = GlasmioAlertButtonLayout.SideBySide,
+                        buttons = listOf(
+                            GlasmioAlertButtonSpec(
+                                "取消",
+                                { rewardArticleConfirmVisible = false },
+                                role = GlasmioAlertButtonRole.Cancel,
+                            ),
+                            GlasmioAlertButtonSpec(
+                                "确认打赏",
+                                {
+                                    rewardArticleConfirmVisible = false
+                                    articleViewModel.rewardArticle()
                                 },
-                                fontSize = 13.sp,
-                                color = GlasmioTheme.colors.secondaryContent,
-                            )
-                            Spacer(Modifier.height(14.dp))
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.End,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(
-                                    text = "取消",
-                                    fontSize = 14.sp,
-                                    color = GlasmioTheme.colors.secondaryContent,
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(18.dp))
-                                        .background(GlasmioTheme.colors.systemGray5)
-                                        .clickable { rewardArticleConfirmVisible = false }
-                                        .padding(horizontal = 18.dp, vertical = 9.dp),
-                                )
-                                Spacer(Modifier.width(8.dp))
-                                PlainPillButton(
-                                    text = "确认打赏",
-                                    onClick = {
-                                        rewardArticleConfirmVisible = false
-                                        articleViewModel.rewardArticle()
-                                    },
-                                )
-                            }
-                            Spacer(Modifier.height(6.dp))
-                        }
-                    }
+                            ),
+                        ),
+                    )
                 }
 
                 // ── 版本提示：页内卡片；立即下载 → 失败再回落 GitHub ──
@@ -1366,6 +1392,7 @@ private fun ShellContent(
     onShowLogin: () -> Unit,
     onLogout: () -> Unit,
     onOpenUser: (String) -> Unit,
+    onOpenLink: (String) -> Unit = {},
     onOpenMine: (MineSection) -> Unit,
     articleViewModel: ArticleViewModel,
     chatViewModel: ChatViewModel,
@@ -1397,7 +1424,8 @@ private fun ShellContent(
     // 点底部导航栏 → 动画滚到那一页；停稳 → 同步当前 tab。
     LaunchedEffect(shellState.tab) {
         val target = tabs.indexOf(shellState.tab)
-        if (target >= 0 && pagerState.currentPage != target) pagerState.animateScrollToPage(target)
+        // 瞬时切页：动画滑动会让私信等页从中间「闪」一下，内容还在排版。
+        if (target >= 0 && pagerState.currentPage != target) pagerState.scrollToPage(target)
     }
     LaunchedEffect(pagerState) {
         snapshotFlow { pagerState.settledPage }.collect { page ->
@@ -1426,6 +1454,7 @@ private fun ShellContent(
                 onRetry = { chatViewModel.refreshAll() },
                 onLoadOlder = { chatViewModel.loadOlder() },
                 onOpenUser = onOpenUser,
+                onOpenLink = onOpenLink,
                 onLongPressMessage = onLongPressMessage,
                 onOpenRedPacket = onOpenRedPacket,
                 onHistoryModeChange = onChatHistoryModeChange,
@@ -1451,9 +1480,24 @@ private fun ShellContent(
                 state = notificationState,
                 contentPadding = contentPadding,
                 onCategorySelected = { category -> notificationViewModel.load(category) },
-                onItemClick = { notificationViewModel.markRead(it) },
+                onItemClick = { item ->
+                    notificationViewModel.markRead(item)
+                    val articleId = item.articleId.ifBlank {
+                        (FishPiLinks.resolve(item.url) as? FishPiLinkTarget.Article)
+                            ?.articleId
+                            .orEmpty()
+                    }
+                    when {
+                        articleId.isNotBlank() -> articleViewModel.openArticle(articleId)
+                        item.category == "following" && item.actorUserName.isNotBlank() -> {
+                            onOpenUser(item.actorUserName)
+                        }
+                        item.url.isNotBlank() -> onOpenLink(item.url)
+                    }
+                },
                 onRetry = { category -> notificationViewModel.load(category, force = true) },
                 onLogin = onShowLogin,
+                onLoadMore = { category -> notificationViewModel.loadMore(category) },
                 onMarkAllRead = { notificationViewModel.markAllRead() },
                 modifier = Modifier.fillMaxSize(),
             )
@@ -1488,6 +1532,7 @@ private fun ShellContent(
                         conversationViewModel.transfer(userName, amount, memo)
                     },
                     onOpenUser = onOpenUser,
+                    onOpenLink = onOpenLink,
                     onPickImages = {
                         pmImagePicker.launch(
                             PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
@@ -1546,6 +1591,8 @@ private fun ShellGlassOverlay(
     userProfileState: UserProfileUiState,
     myContentState: MyContentUiState,
     detailOpen: Boolean,
+    /** 顶栏/底栏立刻切到详情态（含 opening），避免右上角按钮先右闪再消失。 */
+    detailChrome: Boolean = detailOpen,
     detailTitleVisible: Boolean,
     tabsVisible: Boolean,
     searchVisible: Boolean,
@@ -1654,17 +1701,19 @@ private fun ShellGlassOverlay(
     // 聊天室翻历史时也收起导航，只留输入栏。
     val browsingChatHistory = shellState.tab == AppTab.Chat && chatHistoryMode && !chatState.requiresLogin
     val pmDetailOpen = conversationState.activePeerId != null
-    val showNavBar = !subPageOpen && !detailOpen && !browsingChatHistory && !pmDetailOpen &&
+    val showNavBar = !subPageOpen && !detailChrome && !browsingChatHistory && !pmDetailOpen &&
         !notificationsOpen
-    // 详情是全局叠层、位于子页之上：只要开着就显示它的返回栏，和当前 tab 无关。
-    val showDetailBack = detailOpen
+    // 详情是全局叠层、位于子页之上：点进文章就切返回栏（不必等正文），和当前 tab 无关。
+    val showDetailBack = detailChrome
     val chatComposer = shellState.tab == AppTab.Chat && !chatState.requiresLogin &&
-        !subPageOpen && !detailOpen
+        !subPageOpen && !detailChrome
 
     val title = when {
         // 详情在最上层，标题与返回钮都优先归它。
         showDetailBack -> if (detailTitleVisible) {
-            articleState.detail?.summary?.title.orEmpty()
+            com.fishpix.app.data.EmojiShortcodes.displayTitle(
+                articleState.detail?.summary?.title.orEmpty(),
+            )
         } else {
             ""
         }
@@ -1860,59 +1909,16 @@ private fun ShellGlassOverlay(
                         else -> null
                     },
                     actions = {
-                        if (showDetailBack) {
-                            // 详情态顶栏只留返回，不显示子页刷新。
-                        } else if (shellState.settingsVisible) {
-                            // 设置页只有返回，没有可刷新的东西。
-                        } else if (shellState.composerVisible || aboutVisible) {
-                            // 发帖页 / 关于页没有可刷新的内容。
+                        if (showDetailBack ||
+                            shellState.settingsVisible ||
+                            shellState.composerVisible ||
+                            aboutVisible
+                        ) {
+                            // 与左侧返回钮同宽占位：避免切页时右侧按钮先被挤到右边再消失。
+                            // 设置 / 发帖 / 关于同样占位，标题才能居中。
+                            Spacer(Modifier.size(44.dp))
                         } else if (viewingUser != null) {
-                            // 个人页右上角：跟现成顶栏一样的玻璃图标，关注 + 私信。
-                            val profile = userProfileState.profile
-                            val isSelf = profile != null &&
-                                profile.userName.isNotBlank() &&
-                                profile.userName.equals(authUserName, ignoreCase = true)
-                            if (isLoggedIn && profile != null && !isSelf) {
-                                val userId = profile.id
-                                val following = followState.followingByUserId[userId]
-                                val followBusy = followState.busyUserId == userId
-                                GlasmioIconButton(
-                                    onClick = {
-                                        if (!followBusy && userId.isNotBlank()) {
-                                            followViewModel?.toggle(userId)
-                                        }
-                                    },
-                                    enabled = !followBusy && userId.isNotBlank(),
-                                ) {
-                                    SfIcon(
-                                        systemName = if (following == true) {
-                                            "person.badge.minus"
-                                        } else {
-                                            "person.badge.plus"
-                                        },
-                                        contentDescription = if (following == true) "取消关注" else "关注",
-                                        size = 18.dp,
-                                    )
-                                }
-                                GlasmioIconButton(
-                                    onClick = {
-                                        shellViewModel.closeUser()
-                                        shellViewModel.selectTab(AppTab.Messages)
-                                        conversationViewModel?.openByUserName(
-                                            userName = profile.userName,
-                                            displayName = profile.displayName,
-                                            avatarUrl = profile.userAvatarUrl,
-                                            userId = profile.id,
-                                        )
-                                    },
-                                ) {
-                                    SfIcon(
-                                        systemName = "paperplane",
-                                        contentDescription = "私信",
-                                        size = 18.dp,
-                                    )
-                                }
-                            }
+                            // 他人主页：右上角只留刷新，关注 / 私信改到页面右下角，避免顶栏挤歪标题。
                             GlasmioIconButton(
                                 onClick = {
                                     userProfileViewModel.loadSection(
@@ -2211,11 +2217,7 @@ private fun ShellGlassOverlay(
                         quotedMessage = chatState.quotedMessage,
                         backdrop = backdrop,
                         onInputChange = { chatViewModel.setInput(it) },
-                        onSend = {
-                            chatViewModel.sendMessage(
-                                if (shellState.tailEnabled) shellState.tailText.takeIf { it.isNotBlank() } else null
-                            )
-                        },
+                        onSend = { chatViewModel.sendMessage() },
                         onClearQuote = { chatViewModel.clearQuote() },
                         onEmoji = onOpenEmoji,
                         onActions = onChatActions,
@@ -2334,6 +2336,69 @@ private fun ShellGlassOverlay(
                 }
             }
 
+            // 他人主页：右下角两颗圆钮（关注 / 发消息），材质跟右上角刷新、发帖豆豆同一套。
+            // 文章详情叠在个人页上时必须藏掉，否则会压在详情右下角。
+            if (viewingUser != null && isLoggedIn && !detailChrome) {
+                val profile = userProfileState.profile
+                val isSelf = profile != null &&
+                    profile.userName.isNotBlank() &&
+                    profile.userName.equals(authUserName, ignoreCase = true)
+                if (profile != null && !isSelf) {
+                    val userId = profile.id
+                    val following = followState.followingByUserId[userId] == true
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(end = 18.dp, bottom = 10.dp),
+                        contentAlignment = Alignment.CenterEnd,
+                    ) {
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                            horizontalAlignment = Alignment.End,
+                        ) {
+                            GlasmioIconButton(
+                                onClick = {
+                                    if (userId.isNotBlank()) followViewModel?.toggle(userId)
+                                },
+                                backdrop = backdrop,
+                                enabled = followState.busyUserId != userId,
+                                size = 52.dp,
+                            ) {
+                                SfIcon(
+                                    systemName = if (following) {
+                                        "person.fill.checkmark"
+                                    } else {
+                                        "person.badge.plus"
+                                    },
+                                    contentDescription = if (following) "已关注" else "关注",
+                                    size = 20.dp,
+                                )
+                            }
+                            GlasmioIconButton(
+                                onClick = {
+                                    shellViewModel.closeUser()
+                                    shellViewModel.selectTab(AppTab.Messages)
+                                    conversationViewModel?.openByUserName(
+                                        userName = profile.userName,
+                                        displayName = profile.displayName,
+                                        avatarUrl = profile.userAvatarUrl,
+                                        userId = profile.id,
+                                    )
+                                },
+                                backdrop = backdrop,
+                                size = 52.dp,
+                            ) {
+                                SfIcon(
+                                    systemName = "paperplane",
+                                    contentDescription = "发消息",
+                                    size = 20.dp,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
             // 发帖底栏：左「存草稿 / 取消」、右「发布」，键盘开就藏，绝不顶飞。
             AnimatedVisibility(
                 visible = shellState.composerVisible && !composerFullscreen && !insets.imeVisible,
@@ -2411,7 +2476,8 @@ private fun ShellGlassOverlay(
             // 子页 / 详情不显示导航；键盘弹起或面板展开时也收起导航，免得挤掉聊天内容。
             // ── 文章详情悬浮操作胶囊：自下而上滑入 / 滑出。
             AnimatedVisibility(
-                visible = showDetailBack && detailCapsuleVisible,
+                // 正文还没到时不挂胶囊，避免 opening 阶段空壳闪一下。
+                visible = detailOpen && detailCapsuleVisible,
                 enter = slideInVertically(tween(240)) { it } + fadeIn(tween(180)),
                 exit = slideOutVertically(tween(200)) { it } + fadeOut(tween(150)),
                 modifier = Modifier.align(Alignment.CenterHorizontally),
@@ -3028,112 +3094,6 @@ private fun ReactionPickerSheet(
                             .padding(horizontal = 6.dp, vertical = 4.dp),
                     )
                 }
-            }
-            Spacer(Modifier.height(6.dp))
-        }
-    }
-}
-
-/**
- * 聊天小尾巴设置（P1）：开关 + 自定义文本，保存后发送消息时自动拼引用块。
- */
-@Composable
-private fun TailEditSheet(
-    enabled: Boolean,
-    initialText: String,
-    onSave: (Boolean, String) -> Unit,
-    onDismiss: () -> Unit,
-) {
-    val colors = GlasmioTheme.colors
-    var text by remember { mutableStateOf(initialText) }
-    var on by remember { mutableStateOf(enabled) }
-
-    GlasmioBottomSheet(
-        onDismissRequest = onDismiss,
-        title = "聊天小尾巴",
-        visible = true,
-        fitContent = true,
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 8.dp),
-        ) {
-            Text(
-                text = "开启后每条聊天消息会自动带上小尾巴，以引用块（> 文字）形式拼接，网页端同样可见。",
-                style = MaterialTheme.typography.bodySmall,
-                fontSize = 12.sp,
-                color = colors.secondaryContent,
-            )
-            Spacer(Modifier.height(14.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    text = "关闭",
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = if (!on) FishPiColors.AccentInk else colors.secondaryContent,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(if (!on) FishPiColors.Accent.copy(alpha = 0.28f) else colors.systemGray5)
-                        .clickable { on = false }
-                        .padding(horizontal = 16.dp, vertical = 8.dp),
-                )
-                Text(
-                    text = "自定义",
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = if (on) FishPiColors.AccentInk else colors.secondaryContent,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(if (on) FishPiColors.Accent.copy(alpha = 0.28f) else colors.systemGray5)
-                        .clickable { on = true }
-                        .padding(horizontal = 16.dp, vertical = 8.dp),
-                )
-            }
-            Spacer(Modifier.height(10.dp))
-            if (on) {
-                PlainTextField(
-                    value = text,
-                    onValueChange = { text = it.take(120) },
-                    placeholder = "小尾巴内容，例如「来自 FishPiX」",
-                    singleLine = true,
-                    trailing = {
-                        Text(
-                            text = "${text.length}/120",
-                            fontSize = 11.sp,
-                            color = colors.tertiaryContent,
-                        )
-                    },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(colors.systemGray5)
-                        .padding(horizontal = 14.dp, vertical = 12.dp),
-                )
-                Spacer(Modifier.height(10.dp))
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = "取消",
-                    style = MaterialTheme.typography.labelLarge,
-                    fontSize = 14.sp,
-                    color = colors.secondaryContent,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(18.dp))
-                        .background(colors.systemGray5)
-                        .clickable(onClick = onDismiss)
-                        .padding(horizontal = 18.dp, vertical = 9.dp),
-                )
-                Spacer(Modifier.width(8.dp))
-                PlainPillButton(
-                    text = "保存",
-                    onClick = { onSave(on, text) },
-                    enabled = !on || text.isNotBlank(),
-                )
             }
             Spacer(Modifier.height(6.dp))
         }

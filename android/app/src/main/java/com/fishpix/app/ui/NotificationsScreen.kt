@@ -2,7 +2,6 @@ package com.fishpix.app.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -15,6 +14,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
@@ -23,6 +23,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -44,7 +46,7 @@ import io.github.neoruaa.glasmio.icons.SfIcon
  * category / title / hasRead / createdAt / description / actor / article / contentAvailable。
  * 读取不会自动标记已读，所以未读用小圆点，点开时再调 markRead。
  *
- * 五个分类栏固定在顶栏玻璃带里（见 FishPiApp），这里只负责五个分类页的左右滑动。
+ * 分类栏固定在顶栏玻璃带里（见 FishPiApp），这里只负责分类页左右滑动与翻页。
  */
 @Composable
 fun NotificationsScreen(
@@ -54,6 +56,7 @@ fun NotificationsScreen(
     onItemClick: (NotificationItem) -> Unit,
     onRetry: (NotificationCategory) -> Unit,
     onLogin: () -> Unit,
+    onLoadMore: (NotificationCategory) -> Unit = {},
     /** P1：批量标记全部通知已读。 */
     onMarkAllRead: () -> Unit = {},
     modifier: Modifier = Modifier,
@@ -92,6 +95,27 @@ fun NotificationsScreen(
     ) { page ->
         val category = categories[page]
         val items = state.itemsOf(category)
+        val listState = rememberLazyListState()
+        val nearBottom by remember {
+            derivedStateOf {
+                val info = listState.layoutInfo
+                val last = info.visibleItemsInfo.lastOrNull()?.index ?: -1
+                last >= info.totalItemsCount - 3
+            }
+        }
+        LaunchedEffect(
+            nearBottom,
+            category,
+            state.loadingMore(category),
+            state.hasMore(category),
+            items.size,
+        ) {
+            if (nearBottom && state.hasMore(category) && !state.loadingMore(category) &&
+                !state.loading(category) && items.isNotEmpty()
+            ) {
+                onLoadMore(category)
+            }
+        }
         when {
             state.loading(category) && items.isEmpty() -> LoadingPanel(
                 message = "正在读取通知…",
@@ -103,12 +127,13 @@ fun NotificationsScreen(
                 modifier = Modifier.fillMaxSize(),
             )
             items.isEmpty() -> EmptyPanel(
-                title = "还没有通知",
-                description = "有人回复你的文章或关注你时，会出现在这里",
+                title = emptyTitle(category),
+                description = emptyDescription(category),
                 systemName = "bell",
                 modifier = Modifier.fillMaxSize(),
             )
             else -> LazyColumn(
+                state = listState,
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = contentPadding,
             ) {
@@ -120,12 +145,10 @@ fun NotificationsScreen(
                         modifier = Modifier.padding(horizontal = 16.dp),
                     )
                 }
-                item {
-                    Text(
-                        text = "共 ${state.totalOf(category)} 条 · ${state.unreadCount} 条未读",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = GlasmioTheme.colors.tertiaryContent,
-                        modifier = Modifier.padding(horizontal = 24.dp, vertical = 12.dp),
+                item(key = "notification-footer-$category") {
+                    SectionListFooter(
+                        loadingMore = state.loadingMore(category),
+                        hasMore = state.hasMore(category),
                     )
                 }
             }
@@ -254,6 +277,22 @@ private fun categoryIcon(category: String): String = when (category) {
     "following" -> "person.badge.plus"
     "point" -> "creditcard"
     "broadcast" -> "megaphone"
-    "sys-ann" -> "bell"
+    "sys-announce", "sys-ann" -> "bell"
     else -> "bell"
+}
+
+private fun emptyTitle(category: NotificationCategory): String = when (category) {
+    NotificationCategory.Commented -> "还没有评论通知"
+    NotificationCategory.Reply -> "还没有回复通知"
+    NotificationCategory.At -> "还没有人提及你"
+    NotificationCategory.Following -> "还没有关注通知"
+    NotificationCategory.All -> "还没有通知"
+}
+
+private fun emptyDescription(category: NotificationCategory): String = when (category) {
+    NotificationCategory.Commented -> "别人评论你的帖子时会出现在这里"
+    NotificationCategory.Reply -> "别人回复你的评论时会出现在这里"
+    NotificationCategory.At -> "聊天室或文章里有人 @ 你时会出现在这里"
+    NotificationCategory.Following -> "有人关注你时会出现在这里"
+    NotificationCategory.All -> "有人评论、回复或关注你时，会出现在这里"
 }

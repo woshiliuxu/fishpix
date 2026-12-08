@@ -78,8 +78,21 @@ object EmojiShortcodes {
         "wulian" to "wulian.png",
     )
 
+    /**
+     * 摸鱼派 / 旧编辑器偶发别名 → emoji-datasource 标准名。
+     * 例：标题里出现 `:cloud_rain:`，标准库只有 `rain_cloud`。
+     */
+    private val aliases: Map<String, String> = mapOf(
+        "cloud_rain" to "rain_cloud",
+        "cloud_with_rain" to "rain_cloud",
+        "cloud_with_snow" to "snow_cloud",
+        "cloud_with_lightning" to "lightning",
+        "cloud_with_lightning_and_rain" to "thunder_cloud_and_rain",
+    )
+
     /** 别名对应的表情字符；查不到返回 null。 */
-    fun glyphOf(alias: String): String? = map[alias]
+    fun glyphOf(alias: String): String? =
+        map[alias] ?: aliases[alias]?.let { map[it] }
 
     /** 图片短码的 CDN 地址；不是图片短码时返回 null。 */
     fun imageUrlOf(alias: String): String? =
@@ -134,7 +147,7 @@ object EmojiShortcodes {
             }
             val end = text.indexOf(':', i + 1)
             if (end > i + 1 && end - i <= 40) {
-                val glyph = map[text.substring(i + 1, end)]
+                val glyph = glyphOf(text.substring(i + 1, end))
                 if (glyph != null) {
                     spans += Span(i, end + 1, glyph)
                     i = end + 1
@@ -159,5 +172,26 @@ object EmojiShortcodes {
         }
         builder.append(text, cursor, text.length)
         return builder.toString()
+    }
+
+    /**
+     * 文章标题 / 列表标题：清掉常显成方框的不可见字符，再把 `:别名:` 画成表情。
+     * 不碰 ZWJ（\u200d），复合表情还靠它粘在一起。
+     */
+    fun displayTitle(raw: String): String {
+        if (raw.isEmpty()) return raw
+        val cleaned = buildString(raw.length) {
+            raw.forEach { ch ->
+                when (ch) {
+                    '\u200B', // ZWSP
+                    '\u200C', // ZWNJ
+                    '\uFEFF', // BOM
+                    '\u00AD', // soft hyphen
+                    -> Unit
+                    else -> append(ch)
+                }
+            }
+        }.trim()
+        return render(cleaned)
     }
 }

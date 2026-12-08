@@ -41,9 +41,6 @@ fun SettingsScreen(
     accounts: List<AccountBrief> = emptyList(),
     onSwitchAccount: (String) -> Unit = {},
     onAddAccount: () -> Unit = {},
-    // ── P1：聊天小尾巴（弹窗本体在主壳 overlayContent，这里只发起） ──
-    tailEnabled: Boolean = false,
-    onEditTail: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val colors = GlasmioTheme.colors
@@ -52,7 +49,7 @@ fun SettingsScreen(
         contentPadding = contentPadding,
     ) {
         item {
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(2.dp))
             GlasmioSectionTitle("账号")
             GlasmioGroupedList(
                 modifier = Modifier
@@ -67,6 +64,13 @@ fun SettingsScreen(
                             "正在使用 · 退出登录会移出本机"
                         } else {
                             "轻点切换到此账号"
+                        },
+                        leading = {
+                            Avatar(
+                                url = account.avatarUrl,
+                                name = account.userName,
+                                size = 36.dp,
+                            )
                         },
                         showTopSeparator = index > 0,
                         showDisclosure = !account.isActive,
@@ -111,23 +115,7 @@ fun SettingsScreen(
             )
         }
         item {
-            GlasmioSectionTitle("聊天")
-            GlasmioGroupedList(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp),
-            ) {
-                GlasmioListRow(
-                    title = "聊天小尾巴",
-                    detail = if (tailEnabled) "已开启" else "关闭",
-                    subtitle = if (tailEnabled) "发送消息时自动带上小尾巴引用块" else "发送消息时不附加任何内容",
-                    showTopSeparator = false,
-                    showDisclosure = true,
-                    onClick = onEditTail,
-                )
-            }
-        }
-        item {
+            Spacer(Modifier.height(8.dp))
             GlasmioSectionTitle("关于")
             GlasmioGroupedList(
                 modifier = Modifier

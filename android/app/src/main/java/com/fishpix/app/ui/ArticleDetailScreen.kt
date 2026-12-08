@@ -30,6 +30,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
@@ -83,6 +84,8 @@ internal fun ArticleDetailScreen(
     commentsJumpTick: Int = 0,
     /** 向上滑阅读时收起胶囊，向下滑再露出。 */
     onCapsuleVisible: (Boolean) -> Unit = {},
+    /** 正文 / 评论里的链接：站内文章·用户，或外链确认。 */
+    onOpenLink: (String) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val listState = rememberLazyListState()
@@ -163,6 +166,7 @@ internal fun ArticleDetailScreen(
                         rewarding = state.rewarding,
                         onRewardRequest = onRewardRequest,
                         onOpenImage = { imageViewerUrl = it },
+                        onOpenLink = onOpenLink,
                     )
                 }
                 // 动作按钮只留底部胶囊；页面上只保留表态汇总（对齐 UniApp）。
@@ -189,6 +193,8 @@ internal fun ArticleDetailScreen(
                             onThank = onThankComment,
                             onVote = onVoteComment,
                             onReaction = onCommentReaction,
+                            onOpenImage = { imageViewerUrl = it },
+                            onOpenLink = onOpenLink,
                         )
                     }
                 }
@@ -207,6 +213,8 @@ internal fun ArticleDetailScreen(
                         onThank = onThankComment,
                         onVote = onVoteComment,
                         onReaction = onCommentReaction,
+                        onOpenImage = { imageViewerUrl = it },
+                        onOpenLink = onOpenLink,
                     )
                 }
                 item {
@@ -262,7 +270,9 @@ private fun ArticleDetailHeader(
         }
 
         Text(
-            text = summary.title.ifBlank { "无标题文章" },
+            text = com.fishpix.app.data.EmojiShortcodes.displayTitle(
+                summary.title.ifBlank { "无标题文章" },
+            ),
             style = MaterialTheme.typography.headlineSmall,
             fontWeight = FontWeight.SemiBold,
             fontSize = 22.sp,
@@ -346,6 +356,7 @@ private fun ArticleDetailBody(
     rewarding: Boolean,
     onRewardRequest: () -> Unit,
     onOpenImage: (String) -> Unit = {},
+    onOpenLink: (String) -> Unit = {},
 ) {
     val colors = GlasmioTheme.colors
     val isThought = detail.contentFormat.equals("thought", ignoreCase = true)
@@ -400,6 +411,7 @@ private fun ArticleDetailBody(
                     showImages = true,
                     imageMaxHeight = 520.dp,
                     onImageClick = onOpenImage,
+                    onOpenLink = onOpenLink,
                 )
             }
         }
@@ -414,6 +426,8 @@ private fun ArticleDetailBody(
                 bodyStyle = bodyStyle,
                 rewarding = rewarding,
                 onRewardRequest = onRewardRequest,
+                onOpenImage = onOpenImage,
+                onOpenLink = onOpenLink,
             )
         }
     }
@@ -430,6 +444,8 @@ private fun ArticleRewardSection(
     bodyStyle: androidx.compose.ui.text.TextStyle,
     rewarding: Boolean,
     onRewardRequest: () -> Unit,
+    onOpenImage: (String) -> Unit = {},
+    onOpenLink: (String) -> Unit = {},
 ) {
     val colors = GlasmioTheme.colors
     val reward = remember(detail.rewardContent, detail.rewardContentHtml) {
@@ -453,6 +469,8 @@ private fun ArticleRewardSection(
                 headingScale = 1.15f,
                 showImages = true,
                 imageMaxHeight = 420.dp,
+                onImageClick = onOpenImage,
+                onOpenLink = onOpenLink,
             )
             Spacer(Modifier.height(10.dp))
             Text(
@@ -517,12 +535,69 @@ private fun ArticleRewardSection(
     }
 }
 
-/** 文章 / 评论正文：优先服务端 HTML，再把短码和图片收成 MiniMarkdown 能画的形态。 */
+/**
+ * 文章 / 评论正文 → MiniMarkdown。
+ *
+ * UniApp 直接用 HTML `rich-text`，链接文案原样保留。
+ * 我们这边要转成 Markdown：优先用带真实标题的源（多数时候是 `content` 的 `[标题](url)`），
+ * HTML 只有在 Markdown 源为空时才顶上；最后再把「查看文章 / 裸 URL」标签用另一侧补回来。
+ */
 private fun displayRichText(html: String, source: String): String {
-    val raw = html.ifBlank { source }
+    val mdRaw = source.trim()
+    val htmlRaw = html.trim()
+    val preferred = when {
+        mdRaw.isNotBlank() && looksLikeMarkdownWithLinks(mdRaw) -> mdRaw
+        htmlRaw.isNotBlank() -> htmlRaw
+        else -> mdRaw
+    }
+    val secondary = when {
+        preferred === mdRaw -> htmlRaw
+        else -> mdRaw
+    }
+    var text = normalizeRichText(preferred)
+    if (secondary.isNotBlank() && secondary != preferred) {
+        text = enrichArticleLinkLabels(text, normalizeRichText(secondary))
+    }
     return com.fishpix.app.data.EmojiShortcodes.render(
-        com.fishpix.app.data.EmojiShortcodes.expandImageShortcodes(normalizeRichText(raw)),
+        com.fishpix.app.data.EmojiShortcodes.expandImageShortcodes(text),
     )
+}
+
+private fun looksLikeMarkdownWithLinks(text: String): Boolean =
+    text.contains("](") || text.contains("![") || text.lines().any { it.trimStart().startsWith("#") }
+
+/**
+ * 把「查看文章 / 裸 URL」这类占位链文案，换成另一份正文里同 URL 的真实标题。
+ */
+private fun enrichArticleLinkLabels(primary: String, secondary: String): String {
+    if (primary.isBlank() || secondary.isBlank()) return primary
+    val labelByUrl = LinkedHashMap<String, String>()
+    val link = Regex("""\[([^]]*)]\(([^)\s]+)(?:\s+"[^"]*")?\)""")
+    link.findAll(secondary).forEach { m ->
+        val label = m.groupValues[1].trim()
+        val url = m.groupValues[2].trim()
+        if (label.isBlank() || isWeakLinkLabel(label)) return@forEach
+        labelByUrl.putIfAbsent(absoluteUrl(url), label)
+    }
+    if (labelByUrl.isEmpty()) return primary
+    return link.replace(primary) { m ->
+        val label = m.groupValues[1].trim()
+        val url = absoluteUrl(m.groupValues[2].trim())
+        val better = labelByUrl[url]
+        if (better != null && isWeakLinkLabel(label)) "[$better]($url)" else m.value
+    }
+}
+
+private fun isWeakLinkLabel(label: String): Boolean {
+    val t = label.trim()
+    if (t.isEmpty()) return true
+    if (t == "查看文章" || t == "打开链接") return true
+    return t.startsWith("http://", ignoreCase = true) ||
+        t.startsWith("https://", ignoreCase = true) ||
+        t.startsWith("//") ||
+        t.startsWith("fishpi.cn", ignoreCase = true) ||
+        t.startsWith("new.fishpi.cn", ignoreCase = true) ||
+        t.startsWith("/article/")
 }
 
 @Composable
@@ -572,14 +647,7 @@ private fun ArticleReactionSummary(
         return
     }
     Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
-        Spacer(Modifier.height(6.dp))
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(1.dp)
-                .background(colors.separator),
-        )
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(10.dp))
         Row(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             modifier = Modifier.fillMaxWidth(),
@@ -660,6 +728,8 @@ private fun CommentThreadBlock(
     onThank: (Comment) -> Unit,
     onVote: (Comment) -> Unit,
     onReaction: (Comment, String) -> Unit,
+    onOpenImage: (String) -> Unit = {},
+    onOpenLink: (String) -> Unit = {},
 ) {
     var expanded by remember(thread.root.id) { mutableStateOf(false) }
     val visibleReplies = if (expanded || thread.replies.size <= 2) {
@@ -684,6 +754,8 @@ private fun CommentThreadBlock(
             onThank = onThank,
             onVote = onVote,
             onReaction = onReaction,
+            onOpenImage = onOpenImage,
+            onOpenLink = onOpenLink,
         )
         visibleReplies.forEach { reply ->
             val parent = byId[reply.parentId]
@@ -706,6 +778,8 @@ private fun CommentThreadBlock(
                 onThank = onThank,
                 onVote = onVote,
                 onReaction = onReaction,
+                onOpenImage = onOpenImage,
+                onOpenLink = onOpenLink,
             )
         }
         if (thread.replies.size > 2) {
@@ -743,6 +817,8 @@ private fun CommentItem(
     onReaction: (Comment, String) -> Unit,
     isReply: Boolean = false,
     replyToName: String? = null,
+    onOpenImage: (String) -> Unit = {},
+    onOpenLink: (String) -> Unit = {},
 ) {
     val colors = GlasmioTheme.colors
     val indent = if (isReply) 28.dp else 40.dp
@@ -764,9 +840,15 @@ private fun CommentItem(
                         .background(colors.elevatedBackground)
                         .padding(12.dp)
                 } else if (isReply) {
+                    // 暗色下 separator@28% 会抬成一块显眼灰底；压到很轻的白罩，只留一点层级。
+                    val replyBg = if (LocalFishPiDark.current) {
+                        Color.White.copy(alpha = 0.045f)
+                    } else {
+                        colors.separator.copy(alpha = 0.22f)
+                    }
                     Modifier
                         .clip(RoundedCornerShape(10.dp))
-                        .background(colors.separator.copy(alpha = 0.28f))
+                        .background(replyBg)
                         .padding(horizontal = 10.dp, vertical = 8.dp)
                 } else {
                     Modifier
@@ -813,6 +895,7 @@ private fun CommentItem(
             )
         }
         Spacer(Modifier.height(6.dp))
+        // 评论表情：对齐 UniApp 插入表情 max-width≈100px，避免 fillMaxWidth 撑满屏。
         MiniMarkdown(
             text = markdown,
             bodyStyle = MaterialTheme.typography.bodyMedium.copy(
@@ -827,7 +910,11 @@ private fun CommentItem(
             blockSpacing = 6.dp,
             headingScale = 1.1f,
             showImages = true,
-            imageMaxHeight = 220.dp,
+            imageMinSize = 32.dp,
+            imageMaxWidth = 120.dp,
+            imageMaxHeight = 120.dp,
+            onImageClick = onOpenImage,
+            onOpenLink = onOpenLink,
         )
         if (comment.reactions.summary.isNotEmpty()) {
             Spacer(Modifier.height(6.dp))
@@ -904,15 +991,8 @@ private fun CommentItem(
                 )
             }
         }
-        if (!nice) {
-            Spacer(Modifier.height(10.dp))
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(1.dp)
-                    .background(colors.separator.copy(alpha = 0.55f)),
-            )
-        }
+        // 评论之间不再画实线：暗色下 1dp separator 太抢眼；靠间距分组即可。
+        // 正文 / 评论区的分隔仍用 CommentSectionTitle 那根 0.5dp 线。
     }
 }
 
@@ -974,6 +1054,12 @@ private fun CommentsFooter(
                     modifier = Modifier.clickable(enabled = !commentState.loadingMore, onClick = onLoadMore),
                 )
             }
+        } else if (
+            !commentState.loading &&
+            commentState.error == null &&
+            (commentState.comments.isNotEmpty() || commentState.niceComments.isNotEmpty())
+        ) {
+            ListEndHint()
         }
         Spacer(Modifier.height(8.dp))
     }

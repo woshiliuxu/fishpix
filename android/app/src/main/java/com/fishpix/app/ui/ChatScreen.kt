@@ -232,6 +232,8 @@ fun ChatScreen(
     onRetry: () -> Unit,
     onLoadOlder: () -> Unit,
     onOpenUser: (String) -> Unit = {},
+    /** 气泡里的站内 / 外链：交给主壳分流（文章、用户、清风、浏览器）。 */
+    onOpenLink: (String) -> Unit = {},
     /** 长按消息：弹出贴气泡的操作横条（复制 / 引用 / @ / 复读 / 撤回）。 */
     onLongPressMessage: (MessageMenuTarget) -> Unit = {},
     /** 点红包卡片：打开红包详情（P0-3）。参数是红包消息 id（即红包 ID）。 */
@@ -626,6 +628,7 @@ fun ChatScreen(
                             currentUserName = currentUserName,
                             onOpenUser = onOpenUser,
                             onOpenImage = { imageViewerUrl = it },
+                            onOpenLink = onOpenLink,
                             onPlayMusic = playMusic,
                             onLongPress = onLongPressMessage,
                             onOpenRedPacket = onOpenRedPacket,
@@ -938,6 +941,7 @@ private fun ChatMessageRow(
     currentUserName: String,
     onOpenUser: (String) -> Unit,
     onOpenImage: (String) -> Unit = {},
+    onOpenLink: (String) -> Unit = {},
     onPlayMusic: (ChatCard) -> Unit = {},
     /** 长按整行弹消息菜单；撤回只对自己的消息开放（在菜单里判断）。 */
     onLongPress: (MessageMenuTarget) -> Unit = {},
@@ -1005,7 +1009,7 @@ private fun ChatMessageRow(
                     style = MaterialTheme.typography.bodySmall,
                     color = GlasmioTheme.colors.tertiaryContent,
                 )
-                else -> MessageBubble(message, outgoing, onOpenImage)
+                else -> MessageBubble(message, outgoing, onOpenImage, onOpenLink)
             }
 
             // 小尾巴（tail.text，单行纯文本）
@@ -1118,6 +1122,7 @@ private fun MessageBubble(
     message: ChatMessage,
     outgoing: Boolean,
     onOpenImage: (String) -> Unit,
+    onOpenLink: (String) -> Unit = {},
 ) {
     val isDark = LocalFishPiDark.current
     val background = when {
@@ -1137,7 +1142,7 @@ private fun MessageBubble(
                 .isBlank()
     }
     if (onlyImages) {
-        ChatRichContent(message.content, foreground, onOpenImage)
+        ChatRichContent(message.content, foreground, onOpenImage, onOpenLink)
         return
     }
     Box(
@@ -1146,7 +1151,7 @@ private fun MessageBubble(
             .background(background)
             .padding(horizontal = 12.dp, vertical = 8.dp),
     ) {
-        ChatRichContent(message.content, foreground, onOpenImage)
+        ChatRichContent(message.content, foreground, onOpenImage, onOpenLink)
     }
 }
 
@@ -1182,8 +1187,8 @@ private val MarkdownImage = Regex("""!\[([^\]]*)]\(([^)\s]+)\)""")
 /** 零宽字符与 BOM：服务端图片消息里常夹这些东西，判空白时要先剔除。 */
 private val ZeroWidthChars = Regex("""[\s\u200B\u200C\u200D\uFEFF]""")
 
-/** 图片最大边长：单图 200dp，多图每格 96dp。 */
-private val SingleImageMax = 200.dp
+/** 图片最大边长：单图对齐评论区表情上限，多图每格略小。 */
+private val SingleImageMax = 120.dp
 private val GridImageSize = 96.dp
 
 private sealed interface ChatBlock {
@@ -1226,6 +1231,7 @@ internal fun ChatRichContent(
     raw: String,
     color: Color,
     onOpenImage: (String) -> Unit = {},
+    onOpenLink: ((String) -> Unit)? = null,
 ) {
     val textStyle = MaterialTheme.typography.bodyMedium.copy(
         fontSize = 16.sp,
@@ -1248,14 +1254,14 @@ internal fun ChatRichContent(
     }
     val blocks = remember(content) { splitChatBlocks(content) }
     if (blocks.size == 1 && blocks.first() is ChatBlock.Textual) {
-        MarkdownText((blocks.first() as ChatBlock.Textual).text, color, textStyle)
+        MarkdownText((blocks.first() as ChatBlock.Textual).text, color, textStyle, onOpenLink)
         return
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         blocks.forEach { block ->
             when (block) {
-                is ChatBlock.Textual -> MarkdownText(block.text, color, textStyle)
+                is ChatBlock.Textual -> MarkdownText(block.text, color, textStyle, onOpenLink)
                 is ChatBlock.Images -> ChatImageGroup(block.urls, onOpenImage)
             }
         }
@@ -1326,7 +1332,12 @@ private fun musicPlayUrl(source: String): String {
  * [MiniMarkdown] 是纯 Text，没有任何动画。
  */
 @Composable
-private fun MarkdownText(text: String, color: Color, textStyle: androidx.compose.ui.text.TextStyle) {
+private fun MarkdownText(
+    text: String,
+    color: Color,
+    textStyle: androidx.compose.ui.text.TextStyle,
+    onOpenLink: ((String) -> Unit)? = null,
+) {
     val rendered = remember(text) { EmojiShortcodes.render(text) }
     if (rendered.isBlank()) return
     MiniMarkdown(
@@ -1337,6 +1348,7 @@ private fun MarkdownText(text: String, color: Color, textStyle: androidx.compose
         headingScale = 1.06f,
         blockSpacing = 8.dp,
         showImages = false,
+        onOpenLink = onOpenLink,
     )
 }
 

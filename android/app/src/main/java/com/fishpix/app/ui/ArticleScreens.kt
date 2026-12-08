@@ -161,14 +161,14 @@ fun ArticleScreen(
 @Composable
 private fun FooterRow(loading: Boolean, hasMore: Boolean, count: Int) {
     val colors = GlasmioTheme.colors
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(top = 4.dp, bottom = 20.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        when {
-            loading -> Row(verticalAlignment = Alignment.CenterVertically) {
+    when {
+        loading -> Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 4.dp, bottom = 20.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
                 CircularProgressIndicator(
                     modifier = Modifier.size(14.dp),
                     strokeWidth = 1.5.dp,
@@ -181,13 +181,9 @@ private fun FooterRow(loading: Boolean, hasMore: Boolean, count: Int) {
                     color = colors.tertiaryContent,
                 )
             }
-            !hasMore && count > 0 -> Text(
-                text = "已经到底啦 · 共 $count 篇",
-                style = MaterialTheme.typography.labelSmall,
-                color = colors.tertiaryContent,
-            )
-            else -> Spacer(Modifier.height(12.dp))
         }
+        !hasMore && count > 0 -> ListEndHint()
+        else -> Spacer(Modifier.height(16.dp))
     }
 }
 
@@ -269,7 +265,9 @@ private fun ArticleFeedItem(
 
             Spacer(Modifier.height(10.dp))
             Text(
-                text = article.title.ifBlank { "无标题文章" },
+                text = com.fishpix.app.data.EmojiShortcodes.displayTitle(
+                    article.title.ifBlank { "无标题文章" },
+                ),
                 style = MaterialTheme.typography.titleMedium,
                 fontSize = 17.sp,
                 fontWeight = FontWeight.SemiBold,
@@ -293,13 +291,6 @@ private fun ArticleFeedItem(
                 )
             }
 
-            Spacer(Modifier.height(12.dp))
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(1.dp)
-                    .background(colors.separator.copy(alpha = 0.7f)),
-            )
             Spacer(Modifier.height(10.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
