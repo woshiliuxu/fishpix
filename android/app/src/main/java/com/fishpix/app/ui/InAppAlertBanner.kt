@@ -214,7 +214,7 @@ fun UpdateAvailableCard(
                         downloadFailed -> statusHint?.ifBlank { null }
                             ?: "下载失败，可改从 GitHub 发布页获取。"
                         releaseNotes.isNotBlank() -> releaseNotes.take(500)
-                        else -> "点立即下载，应用内拉取安装包；失败再去发布页。"
+                        else -> "可直接下载安装；若失败再去网页获取。"
                     },
                     style = MaterialTheme.typography.bodySmall,
                     fontSize = 12.sp,
