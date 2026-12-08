@@ -23,34 +23,42 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: 安装 JDK 21
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: "21"
 
-      # 工程 compileSdk 是 37.1（Glasmio AAR 硬要求）。setup-android 会接受 licenses，
-      # AGP 会尝试自动补齐缺失的 platform；若某天 37.1 在 CI 上不可用，
-      # 把这一步换成 `sdkmanager "platforms;android-37.1"` 或改用 self-hosted runner。
+      # v3 默认会装已下架的 `tools` 包导致失败；v4 默认只要 platform-tools。
+      # compileSdk 37.1 由 AGP 在构建时自行补齐。
       - name: 准备 Android SDK
-        uses: android-actions/setup-android@v3
+        uses: android-actions/setup-android@v4
+        with:
+          packages: platform-tools
 
       - name: 配置 Gradle 缓存
         uses: gradle/actions/setup-gradle@v4
 
+      # Windows 推上来的 gradlew 可能丢可执行位，CI 上先 chmod。
       - name: 单元测试
         working-directory: android
-        run: ./gradlew testDebugUnitTest --console=plain
+        run: |
+          chmod +x ./gradlew
+          ./gradlew testDebugUnitTest --console=plain
 
       # 先当"报告"跑，不当门禁：现有代码从未跑过 lint，直接当门禁会一片红。
       # 等清零后再去掉 continue-on-error。
       - name: Lint（暂不阻塞）
         working-directory: android
         continue-on-error: true
-        run: ./gradlew lintDebug --console=plain
+        run: |
+          chmod +x ./gradlew
+          ./gradlew lintDebug --console=plain
 
       - name: 构建 Debug APK
         working-directory: android
-        run: ./gradlew assembleDebug --console=plain
+        run: |
+          chmod +x ./gradlew
+          ./gradlew assembleDebug --console=plain
 
       - name: 上传 Debug APK
         uses: actions/upload-artifact@v4
@@ -74,13 +82,15 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: 安装 JDK 21
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: "21"
 
       - name: 准备 Android SDK
-        uses: android-actions/setup-android@v3
+        uses: android-actions/setup-android@v4
+        with:
+          packages: platform-tools
 
       - name: 配置 Gradle 缓存
         uses: gradle/actions/setup-gradle@v4
@@ -104,6 +114,7 @@ jobs:
           # versionCode 必须 ≥15（1.x 最后一版是 14）。用 30000 起步，给 3.x 留足空间。
           CODE=$((30000 + ${GITHUB_RUN_NUMBER}))
           echo "构建 $VERSION ($CODE)"
+          chmod +x ./gradlew
           ./gradlew assembleRelease \
             -Pfishpix.versionName="$VERSION" \
             -Pfishpix.versionCode="$CODE" \
