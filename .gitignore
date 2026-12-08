@@ -1,3 +1,21 @@
+# 非 Android 工程内容：本地参考 / 文档 / 设计稿不进仓
+.docs/
+.assets/
+.cursor/
+.diag/
+.docs/
+.shots/
+.shotsd1.png
+.tmp/
+.workbuddy/
+design-demos/
+docs/
+reference/
+MEMORY.md
+ROADMAP-3.0.md
+摸鱼派-api-v3-开发文档.json
+fishpi.png
+
 # Build / IDE
 **/build/
 **/.gradle/
@@ -11,29 +29,17 @@ android/release.jks
 *.jks
 *.keystore
 
-# APK / 本地产物（CI Release 不靠这些）
+# APK / 本地产物（出包走 GitHub Actions）
 *.apk
 *.aab
 *.ap_
 *.dex
 
-# 调试与临时
-.tmp/
-.diag/
-.shots/
-.shotsd1.png
-.workbuddy/
-.cursor/
-.assets/
-
-# 本机 SDK / 工具链痕迹
+# 本机痕迹
 **/captures/
 *.log
 *.hprof
-
-# Gradle wrapper 下载缓存以外的本地覆盖
 gradle-user-home/
-
-# Python
 **/__pycache__/
 *.pyc
+android/scripts/__pycache__/
