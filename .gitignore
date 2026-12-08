@@ -33,3 +33,7 @@ android/release.jks
 
 # Gradle wrapper 下载缓存以外的本地覆盖
 gradle-user-home/
+
+# Python
+**/__pycache__/
+*.pyc
