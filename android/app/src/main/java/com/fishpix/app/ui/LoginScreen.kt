@@ -182,6 +182,7 @@ fun LoginScreen(
     onGuest: () -> Unit,
     onRegister: () -> Unit = {},
     onClearError: () -> Unit,
+    onSwitchAccount: (String) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     var name by remember { mutableStateOf("") }
@@ -209,6 +210,47 @@ fun LoginScreen(
                 modifier = Modifier.fillMaxWidth(),
             )
             Spacer(Modifier.height(28.dp))
+
+            val savedAccounts = state.accounts.filterNot { it.isActive }
+            if (savedAccounts.isNotEmpty()) {
+                Text(
+                    text = "本机已保存的账号",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = colors.secondaryContent,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 6.dp, vertical = 4.dp),
+                )
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(22.dp))
+                        .background(colors.elevatedBackground),
+                ) {
+                    savedAccounts.forEachIndexed { index, account ->
+                        if (index > 0) AuthFieldDivider()
+                        Text(
+                            text = account.userName,
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = colors.content,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable(onClick = { onSwitchAccount(account.userName) })
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                        )
+                    }
+                }
+                Spacer(Modifier.height(16.dp))
+                Text(
+                    text = "或使用密码登录另一个账号",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.tertiaryContent,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 6.dp, vertical = 4.dp),
+                )
+                Spacer(Modifier.height(8.dp))
+            }
 
             Column(
                 modifier = Modifier

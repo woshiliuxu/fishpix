@@ -20,11 +20,28 @@ private const val KEY_API_KEY = "encrypted_api_key"
 private const val KEY_EXPIRES_AT = "expires_at"
 private const val KEY_USER_NAME = "user_name"
 private const val KEY_COOKIES = "session_cookies"
+/** 已保存账号列表（JSON 数组，字段内 token/apiKey 仍是 AES/GCM 密文）。 */
+private const val KEY_ACCOUNTS = "saved_accounts"
 private const val KEY_ALIAS = "fishpix_token_key"
 private const val IV_SIZE = 12
 private const val PREFS_SETTINGS_NAME = "fishpix_settings"
 private const val KEY_THEME_MODE = "theme_mode"
 private const val KEY_RENDER_QUALITY = "render_quality"
+
+/** 多账号切换用的本机快照；不含密码，只有会话材料。 */
+data class SavedAccount(
+    val userName: String,
+    val token: String,
+    val apiKey: String?,
+    val cookies: Map<String, String>,
+    val expiresAt: Long = 0L,
+)
+
+/** UI 列表行：不带敏感字段。 */
+data class AccountBrief(
+    val userName: String,
+    val isActive: Boolean,
+)
 
 class TokenStore(private val context: Context) {
     private val prefs by lazy {
@@ -132,6 +149,130 @@ class TokenStore(private val context: Context) {
             .commit()
     }
 
+    /** 只清当前活动会话，保留 [KEY_ACCOUNTS] 里的其它账号。 */
+    fun clearActive() = clear()
+
+    fun readExpiresAt(): Long = prefs.getLong(KEY_EXPIRES_AT, 0L)
+
+    fun loadAccounts(): List<SavedAccount> {
+        val raw = prefs.getString(KEY_ACCOUNTS, null) ?: return emptyList()
+        return try {
+            val arr = org.json.JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val name = obj.optString("userName").trim()
+                    if (name.isEmpty()) continue
+                    val tokenEnc = obj.optString("token").orEmpty()
+                    val token = decrypt(tokenEnc) ?: continue
+                    val apiKeyEnc = obj.optString("apiKey").orEmpty()
+                    val apiKey = if (apiKeyEnc.isBlank()) null else decrypt(apiKeyEnc)
+                    val cookies = parseCookies(obj.optString("cookies"))
+                    add(
+                        SavedAccount(
+                            userName = name,
+                            token = token,
+                            apiKey = apiKey,
+                            cookies = cookies,
+                            expiresAt = obj.optLong("expiresAt", 0L),
+                        ),
+                    )
+                }
+            }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    fun upsertAccount(account: SavedAccount) {
+        if (account.userName.isBlank() || account.token.isBlank()) return
+        val tokenEnc = encrypt(account.token) ?: return
+        val apiKeyEnc = account.apiKey?.takeIf { it.isNotBlank() }?.let { encrypt(it) }.orEmpty()
+        val existing = loadAccounts().filterNot {
+            it.userName.equals(account.userName, ignoreCase = true)
+        }.toMutableList()
+        existing.add(
+            0,
+            account.copy(
+                userName = account.userName.trim(),
+                apiKey = account.apiKey?.takeIf { it.isNotBlank() },
+            ),
+        )
+        // 重新序列化：列表里存密文，不能直接用明文 SavedAccount。
+        val arr = org.json.JSONArray()
+        existing.forEach { item ->
+            val encToken = if (item.userName.equals(account.userName, ignoreCase = true)) {
+                tokenEnc
+            } else {
+                encrypt(item.token) ?: return@forEach
+            }
+            val encKey = if (item.userName.equals(account.userName, ignoreCase = true)) {
+                apiKeyEnc
+            } else {
+                item.apiKey?.let { encrypt(it) }.orEmpty()
+            }
+            arr.put(
+                JSONObject()
+                    .put("userName", item.userName)
+                    .put("token", encToken)
+                    .put("apiKey", encKey)
+                    .put("cookies", cookiesToJson(item.cookies))
+                    .put(
+                        "expiresAt",
+                        if (item.userName.equals(account.userName, ignoreCase = true)) {
+                            account.expiresAt
+                        } else {
+                            item.expiresAt
+                        },
+                    ),
+            )
+        }
+        prefs.edit().putString(KEY_ACCOUNTS, arr.toString()).commit()
+    }
+
+    fun removeAccount(userName: String) {
+        if (userName.isBlank()) return
+        val kept = loadAccounts().filterNot { it.userName.equals(userName, ignoreCase = true) }
+        if (kept.isEmpty()) {
+            prefs.edit().remove(KEY_ACCOUNTS).commit()
+            return
+        }
+        val arr = org.json.JSONArray()
+        kept.forEach { item ->
+            val encToken = encrypt(item.token) ?: return@forEach
+            arr.put(
+                JSONObject()
+                    .put("userName", item.userName)
+                    .put("token", encToken)
+                    .put("apiKey", item.apiKey?.let { encrypt(it) }.orEmpty())
+                    .put("cookies", cookiesToJson(item.cookies))
+                    .put("expiresAt", item.expiresAt),
+            )
+        }
+        prefs.edit().putString(KEY_ACCOUNTS, arr.toString()).commit()
+    }
+
+    fun findAccount(userName: String): SavedAccount? =
+        loadAccounts().firstOrNull { it.userName.equals(userName, ignoreCase = true) }
+
+    private fun cookiesToJson(cookies: Map<String, String>): String {
+        val obj = JSONObject()
+        cookies.forEach { (name, value) -> obj.put(name, value) }
+        return obj.toString()
+    }
+
+    private fun parseCookies(raw: String?): Map<String, String> {
+        if (raw.isNullOrBlank()) return emptyMap()
+        return try {
+            val obj = JSONObject(raw)
+            val result = mutableMapOf<String, String>()
+            obj.keys().forEachRemaining { result[it] = obj.optString(it) }
+            result
+        } catch (_: Exception) {
+            emptyMap()
+        }
+    }
+
     private fun expiresAt(expiresInSeconds: Long): Long =
         if (expiresInSeconds > 0) System.currentTimeMillis() + expiresInSeconds * 1000L else 0L
 
@@ -142,6 +283,22 @@ class TokenStore(private val context: Context) {
         Base64.encodeToString(combined, Base64.DEFAULT)
     } catch (_: Exception) {
         null
+    }
+
+    private fun decrypt(stored: String): String? {
+        if (stored.isBlank()) return null
+        return try {
+            val combined = Base64.decode(stored, Base64.DEFAULT)
+            if (combined.size <= IV_SIZE) null else {
+                val iv = combined.copyOfRange(0, IV_SIZE)
+                val cipherText = combined.copyOfRange(IV_SIZE, combined.size)
+                val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+                cipher.init(Cipher.DECRYPT_MODE, secretKey(), GCMParameterSpec(128, iv))
+                String(cipher.doFinal(cipherText), Charsets.UTF_8)
+            }
+        } catch (_: Exception) {
+            null
+        }
     }
 
     private fun secretKey(): SecretKey {
@@ -172,39 +329,132 @@ class SessionManager(context: Context) {
     private val _token = MutableStateFlow(tokenStore.read())
     private val _userName = MutableStateFlow(tokenStore.readUserName())
     private val _apiKey = MutableStateFlow(tokenStore.readApiKey())
+    private val _accounts = MutableStateFlow<List<AccountBrief>>(emptyList())
 
     val token: StateFlow<String?> = _token.asStateFlow()
     val userName: StateFlow<String> = _userName.asStateFlow()
     val apiKey: StateFlow<String?> = _apiKey.asStateFlow()
+    val accounts: StateFlow<List<AccountBrief>> = _accounts.asStateFlow()
+
+    init {
+        // 旧版只有单会话：升级后把当前登录写进账号库，设置页立刻能看到。
+        syncActiveToVault()
+        publishAccounts()
+    }
 
     fun tokenOrNull(): String? = _token.value
     fun apiKeyOrNull(): String? = _apiKey.value
+    fun accountsSnapshot(): List<AccountBrief> = _accounts.value
 
     fun save(token: String, expiresInSeconds: Long, userName: String) {
         tokenStore.save(token, expiresInSeconds, userName)
         _token.value = token
         _userName.value = userName
+        syncActiveToVault()
+        publishAccounts()
     }
 
     fun saveApiKey(apiKey: String) {
         tokenStore.saveApiKey(apiKey)
         _apiKey.value = apiKey
+        syncActiveToVault()
     }
 
     /** 由 OkHttp Authenticator 在 401 续期成功后回调，不触碰用户名与 Cookie。 */
     fun updateToken(token: String, expiresInSeconds: Long) {
         tokenStore.updateToken(token, expiresInSeconds)
         _token.value = token
+        syncActiveToVault()
     }
 
     fun loadCookies(): Map<String, String> = tokenStore.loadCookies()
-    fun saveCookies(cookies: Map<String, String>) = tokenStore.saveCookies(cookies)
 
+    fun saveCookies(cookies: Map<String, String>) {
+        tokenStore.saveCookies(cookies)
+        syncActiveToVault()
+    }
+
+    /** 退出并删除当前账号；其它已保存账号仍留在本机。 */
     fun clear() {
-        tokenStore.clear()
+        val name = _userName.value
+        if (name.isNotBlank()) tokenStore.removeAccount(name)
+        tokenStore.clearActive()
         _token.value = null
         _userName.value = ""
         _apiKey.value = null
+        publishAccounts()
+    }
+
+    /**
+     * 「添加账号」：当前会话先落进账号库，再清活动态去登录页。
+     * 不删 vault，回来还能切回。
+     */
+    fun clearActiveKeepingAccounts() {
+        syncActiveToVault()
+        tokenStore.clearActive()
+        _token.value = null
+        _userName.value = ""
+        _apiKey.value = null
+        publishAccounts()
+    }
+
+    /** 会话过期：删掉失效账号，活动态清空。 */
+    fun clearExpiredCurrent() = clear()
+
+    fun findSaved(userName: String): SavedAccount? = tokenStore.findAccount(userName)
+
+    /** 把当前活动会话写入账号库（切换 / 添加账号前调用）。 */
+    fun persistActive() = syncActiveToVault().also { publishAccounts() }
+
+    fun activate(account: SavedAccount) {
+        tokenStore.save(account.token, 0L, account.userName)
+        // save() 会把 expiresAt 写成「现在」，这里用快照里的值盖回去（仅作记录）。
+        if (account.expiresAt > 0L) {
+            tokenStore.updateToken(account.token, ((account.expiresAt - System.currentTimeMillis()) / 1000L).coerceAtLeast(0L))
+        }
+        account.apiKey?.let { tokenStore.saveApiKey(it) }
+        tokenStore.saveCookies(account.cookies)
+        tokenStore.upsertAccount(account)
+        _token.value = account.token
+        _userName.value = account.userName
+        _apiKey.value = account.apiKey
+        publishAccounts()
+    }
+
+    fun removeSaved(userName: String) {
+        tokenStore.removeAccount(userName)
+        if (_userName.value.equals(userName, ignoreCase = true)) {
+            tokenStore.clearActive()
+            _token.value = null
+            _userName.value = ""
+            _apiKey.value = null
+        }
+        publishAccounts()
+    }
+
+    private fun syncActiveToVault() {
+        val token = _token.value ?: return
+        val name = _userName.value.trim()
+        if (name.isEmpty()) return
+        tokenStore.upsertAccount(
+            SavedAccount(
+                userName = name,
+                token = token,
+                apiKey = _apiKey.value,
+                cookies = tokenStore.loadCookies(),
+                expiresAt = tokenStore.readExpiresAt(),
+            ),
+        )
+    }
+
+    private fun publishAccounts() {
+        val active = _userName.value
+        _accounts.value = tokenStore.loadAccounts().map {
+            AccountBrief(
+                userName = it.userName,
+                isActive = active.isNotBlank() && it.userName.equals(active, ignoreCase = true),
+            )
+        }
     }
 }
 

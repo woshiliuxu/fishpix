@@ -14,6 +14,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.fishpix.app.BuildConfig
+import com.fishpix.app.data.AccountBrief
 import com.fishpix.app.data.RenderQuality
 import com.fishpix.app.data.ThemeMode
 import io.github.neoruaa.glasmio.core.GlasmioTheme
@@ -37,6 +38,9 @@ fun SettingsScreen(
     onLogout: () -> Unit,
     /** 进入「关于 FishPiX」页（P0-11）。 */
     onOpenAbout: () -> Unit = {},
+    accounts: List<AccountBrief> = emptyList(),
+    onSwitchAccount: (String) -> Unit = {},
+    onAddAccount: () -> Unit = {},
     // ── P1：聊天小尾巴（弹窗本体在主壳 overlayContent，这里只发起） ──
     tailEnabled: Boolean = false,
     onEditTail: () -> Unit = {},
@@ -47,6 +51,39 @@ fun SettingsScreen(
         modifier = modifier.fillMaxSize(),
         contentPadding = contentPadding,
     ) {
+        item {
+            Spacer(Modifier.height(8.dp))
+            GlasmioSectionTitle("账号")
+            GlasmioGroupedList(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp),
+            ) {
+                accounts.forEachIndexed { index, account ->
+                    GlasmioListRow(
+                        title = account.userName,
+                        detail = if (account.isActive) "当前" else "切换",
+                        subtitle = if (account.isActive) {
+                            "正在使用 · 退出登录会移出本机"
+                        } else {
+                            "轻点切换到此账号"
+                        },
+                        showTopSeparator = index > 0,
+                        showDisclosure = !account.isActive,
+                        onClick = {
+                            if (!account.isActive) onSwitchAccount(account.userName)
+                        },
+                    )
+                }
+                GlasmioListRow(
+                    title = "添加账号",
+                    subtitle = "登录另一个摸鱼派账号，可随时切换",
+                    showTopSeparator = accounts.isNotEmpty(),
+                    showDisclosure = true,
+                    onClick = onAddAccount,
+                )
+            }
+        }
         item {
             Spacer(Modifier.height(8.dp))
             GlasmioSectionTitle("外观")

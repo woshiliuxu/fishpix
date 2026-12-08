@@ -128,16 +128,19 @@ class AlertViewModel(
     fun start(session: SessionManager) {
         if (observing) return
         observing = true
+        var boundUser = session.userName.value
 
         viewModelScope.launch {
             session.token.collect { token ->
                 val hasToken = !token.isNullOrBlank()
                 if (hasToken && !started) {
                     started = true
+                    boundUser = session.userName.value
                     quietUntil = System.currentTimeMillis() + QUIET_PERIOD_MS
                     hub.start(viewModelScope)
                 } else if (!hasToken) {
                     started = false
+                    boundUser = ""
                     hub.stop()
                     knownIds.clear()
                     primed = false
@@ -146,6 +149,22 @@ class AlertViewModel(
                     quietUntil = 0L
                     alertCenter.clear()
                 }
+            }
+        }
+
+        viewModelScope.launch {
+            session.userName.collect { user ->
+                if (!started) return@collect
+                if (user.isBlank() || user.equals(boundUser, ignoreCase = true)) return@collect
+                boundUser = user
+                hub.stop()
+                knownIds.clear()
+                primed = false
+                knownUnread.clear()
+                messagesPrimed = false
+                quietUntil = System.currentTimeMillis() + QUIET_PERIOD_MS
+                alertCenter.clear()
+                hub.start(viewModelScope)
             }
         }
 

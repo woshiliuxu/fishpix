@@ -88,6 +88,7 @@ private fun readableError(error: Exception): String = error.toAppError().userMes
 data class AuthUiState(
     val token: String? = null,
     val userName: String = "",
+    val accounts: List<com.fishpix.app.data.AccountBrief> = emptyList(),
     val loading: Boolean = false,
     val mfaRequired: Boolean = false,
     val captchaRequired: Boolean = false,
@@ -101,7 +102,11 @@ class AuthViewModel(
     private val session: SessionManager,
 ) : ViewModel() {
     private val _state = MutableStateFlow(
-        AuthUiState(token = session.tokenOrNull(), userName = session.userName.value)
+        AuthUiState(
+            token = session.tokenOrNull(),
+            userName = session.userName.value,
+            accounts = session.accountsSnapshot(),
+        )
     )
     val state: StateFlow<AuthUiState> = _state.asStateFlow()
 
@@ -114,6 +119,11 @@ class AuthViewModel(
         viewModelScope.launch {
             session.userName.collect { userName ->
                 _state.update { it.copy(userName = userName) }
+            }
+        }
+        viewModelScope.launch {
+            session.accounts.collect { accounts ->
+                _state.update { it.copy(accounts = accounts) }
             }
         }
     }
@@ -173,7 +183,55 @@ class AuthViewModel(
     fun logout() {
         repository.logout()
         _state.update {
-            AuthUiState(token = null, userName = "")
+            AuthUiState(
+                token = null,
+                userName = "",
+                accounts = session.accountsSnapshot(),
+            )
+        }
+    }
+
+    /** 去登录页加号；当前账号仍留在本机列表。 */
+    fun beginAddAccount() {
+        repository.beginAddAccount()
+        _state.update {
+            it.copy(
+                token = null,
+                userName = "",
+                accounts = session.accountsSnapshot(),
+                loading = false,
+                error = null,
+                mfaRequired = false,
+                captchaRequired = false,
+            )
+        }
+    }
+
+    /** 切到已保存账号。成功返回 true（调用方负责关掉设置、刷新壳层）。 */
+    fun switchAccount(userName: String): Boolean {
+        if (!repository.switchAccount(userName)) {
+            _state.update { it.copy(error = "找不到该账号的本地登录态，请重新登录") }
+            return false
+        }
+        _state.update {
+            it.copy(
+                token = session.tokenOrNull(),
+                userName = session.userName.value,
+                accounts = session.accountsSnapshot(),
+                error = null,
+            )
+        }
+        return true
+    }
+
+    fun removeAccount(userName: String) {
+        repository.removeAccount(userName)
+        _state.update {
+            it.copy(
+                token = session.tokenOrNull(),
+                userName = session.userName.value,
+                accounts = session.accountsSnapshot(),
+            )
         }
     }
 
@@ -561,16 +619,19 @@ class ChatViewModel(
     fun start(session: SessionManager) {
         if (observing) return
         observing = true
+        var boundUser = session.userName.value
         viewModelScope.launch {
             session.token.collect { token ->
                 val hasToken = !token.isNullOrBlank()
                 _state.update { it.copy(requiresLogin = !hasToken) }
                 if (hasToken && !started) {
                     started = true
+                    boundUser = session.userName.value
                     realtime.start(viewModelScope)
                     refreshAll(replaceMessages = true)
                 } else if (!hasToken) {
                     started = false
+                    boundUser = ""
                     realtime.stop()
                     _state.update {
                         it.copy(
@@ -584,6 +645,17 @@ class ChatViewModel(
                         )
                     }
                 }
+            }
+        }
+        // 多账号切换：token 一直非空，靠 userName 变化重连聊天室。
+        viewModelScope.launch {
+            session.userName.collect { user ->
+                if (!started) return@collect
+                if (user.isBlank() || user.equals(boundUser, ignoreCase = true)) return@collect
+                boundUser = user
+                realtime.stop()
+                realtime.start(viewModelScope)
+                refreshAll(replaceMessages = true)
             }
         }
         viewModelScope.launch {
@@ -1534,13 +1606,16 @@ class ProfileViewModel(
     fun start(session: SessionManager) {
         if (observing) return
         observing = true
+        var boundUser = session.userName.value
         viewModelScope.launch {
             session.token.collect { token ->
                 val hasToken = !token.isNullOrBlank()
                 _state.update { it.copy(requiresLogin = !hasToken) }
                 if (hasToken) {
+                    boundUser = session.userName.value
                     load()
                 } else {
+                    boundUser = ""
                     _state.update {
                         it.copy(
                             profile = null,
@@ -1559,6 +1634,15 @@ class ProfileViewModel(
                         )
                     }
                 }
+            }
+        }
+        viewModelScope.launch {
+            session.userName.collect { user ->
+                if (user.isBlank() || session.tokenOrNull().isNullOrBlank()) return@collect
+                if (user.equals(boundUser, ignoreCase = true)) return@collect
+                boundUser = user
+                load()
+                loadYesterdayReward()
             }
         }
     }
@@ -2923,15 +3007,38 @@ class ConversationViewModel(
     fun start(session: SessionManager) {
         if (observing) return
         observing = true
+        var boundUser = session.userName.value
         viewModelScope.launch {
             session.token.collect { token ->
                 if (token.isNullOrBlank()) {
+                    boundUser = ""
                     peerSocket.stop()
                     _state.value = ConversationUiState(requiresLogin = true)
                 } else {
+                    boundUser = session.userName.value
                     _state.update { it.copy(requiresLogin = false) }
                     refreshUnread()
                 }
+            }
+        }
+        viewModelScope.launch {
+            session.userName.collect { user ->
+                if (user.isBlank() || session.tokenOrNull().isNullOrBlank()) return@collect
+                if (user.equals(boundUser, ignoreCase = true)) return@collect
+                boundUser = user
+                peerSocket.stop()
+                _state.update {
+                    it.copy(
+                        conversations = emptyList(),
+                        activePeerId = null,
+                        activePeerName = "",
+                        activePeerUserName = "",
+                        activePeerAvatarUrl = "",
+                        messages = emptyList(),
+                    )
+                }
+                refreshUnread()
+                refreshConversations()
             }
         }
         // 账号级频道只推「变了」，用来刷新列表和正在看的会话。发送不走这里。

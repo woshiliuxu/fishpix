@@ -46,8 +46,8 @@ class AppContainer(applicationContext: Context) {
         cookieConsumer = { session.saveCookies(it) },
         onTokenRefreshed = { token, expiresIn -> session.updateToken(token, expiresIn) },
         onSessionExpired = {
-            // CookieJar 由 FishpiApi 在回调前自清；这里清 token 与私有缓存。
-            session.clear()
+            // CookieJar 由 FishpiApi 在回调前自清；失效账号从多账号库里拿掉。
+            session.clearExpiredCurrent()
             cache.clear()
             if (::membershipStylesStore.isInitialized) {
                 membershipStylesStore.clear()

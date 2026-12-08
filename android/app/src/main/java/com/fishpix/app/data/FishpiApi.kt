@@ -82,6 +82,22 @@ class FishpiApi(
         cookieConsumer(emptyMap())
     }
 
+    /** 仅清内存 Cookie（多账号切换用），不动磁盘上的会话材料。 */
+    fun wipeMemoryCookies() {
+        allowTokenRefresh = false
+        cookieStore.clear()
+    }
+
+    /**
+     * 多账号切换：把目标账号的 Cookie 灌回内存 Jar，并重新允许续期。
+     * 调用方须已把同一份 Cookie 写进 Session；这里不再反向 cookieConsumer，避免覆盖。
+     */
+    fun restoreSessionCookies(cookies: Map<String, String>) {
+        cookieStore.clear()
+        cookieStore.putAll(cookies)
+        allowTokenRefresh = true
+    }
+
     private val refreshClient = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
