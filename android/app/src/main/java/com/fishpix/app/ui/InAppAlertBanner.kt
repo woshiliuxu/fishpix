@@ -201,7 +201,7 @@ fun UpdateAvailableCard(
         downloadFailed -> statusHint?.ifBlank { null }
             ?: "下载失败，可改从 GitHub 发布页获取。"
         notes.isNotBlank() -> notes
-        else -> "可直接下载安装；若失败再去网页获取。"
+        else -> "可直接下载；进度在状态栏，下完后点通知安装。"
     }
     val notesScrollable = !downloading && !needInstallPermission && !downloadFailed && notes.isNotBlank()
 

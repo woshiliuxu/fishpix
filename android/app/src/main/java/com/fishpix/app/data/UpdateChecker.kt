@@ -190,6 +190,17 @@ class UpdateChecker(private val context: Context) {
         prefs.edit().putString(KEY_SKIPPED, version).apply()
     }
 
+    /** 最近一次下到 cache/updates 的安装包；通知点安装时用。 */
+    fun cachedApkPath(): File? {
+        val file = File(context.cacheDir, "updates/fishpix-update.apk")
+        return file.takeIf { it.isFile && it.length() >= 100_000L }
+    }
+
+    /** 启动前台服务：状态栏显示进度，下完点通知安装。 */
+    fun startBackgroundDownload(apkUrl: String, versionName: String) {
+        UpdateDownloadService.start(context, apkUrl, versionName)
+    }
+
     private fun pickApkUrl(root: JSONObject): String? {
         val assets = root.optJSONArray("assets") ?: return null
         var fallback: String? = null

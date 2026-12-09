@@ -11,8 +11,11 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -36,7 +39,7 @@ import io.github.neoruaa.glasmio.glass.GlassSurface
 import io.github.neoruaa.glasmio.core.systemGray5
 import io.github.neoruaa.glasmio.icons.SfIcon
 import io.github.neoruaa.glasmio.ui.GlasmioBottomSheet
-import io.github.neoruaa.glasmio.ui.GlasmioTextField
+import io.github.neoruaa.glasmio.ui.GlasmioIconButton
 
 /**
  * 输入框右侧「+」展开的功能面板。
@@ -59,6 +62,8 @@ fun ChatActionsPanel(
     onEditTopic: () -> Unit,
     /** P0-3 发红包（真入口）。私信是底部 tab、清风明月在聊天室顶栏，这里只剩红包。 */
     onSendRedPacket: () -> Unit = {},
+    /** 管理输入框口令候选（鸽 行行好吧 这类）。 */
+    onManagePhrases: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     GlassSurface(
@@ -85,6 +90,13 @@ fun ChatActionsPanel(
                 ActionTile("拍照", "camera", Modifier.weight(1f), onClick = onTakePhoto)
                 ActionTile("发红包", "gift", Modifier.weight(1f), onClick = onSendRedPacket)
                 ActionTile("修改话题", "text.bubble", Modifier.weight(1f), onClick = onEditTopic)
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                ActionTile("候选词", "list.bullet", Modifier.weight(1f), onClick = onManagePhrases)
+                Spacer(Modifier.weight(3f))
             }
         }
     }
@@ -233,6 +245,139 @@ fun TopicEditSheet(
                     enabled = !saving && draft.isNotBlank() && !tooLong,
                 )
             }
+        }
+    }
+}
+
+/**
+ * 管理输入框口令候选：本地增删，打字时按前缀联想。
+ */
+@Composable
+fun ChatPhraseManagerSheet(
+    phrases: List<String>,
+    onAdd: (String) -> String?,
+    onRemove: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val colors = GlasmioTheme.colors
+    var draft by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf<String?>(null) }
+
+    fun submit() {
+        val fail = onAdd(draft)
+        if (fail != null) {
+            error = fail
+            return
+        }
+        draft = ""
+        error = null
+    }
+
+    GlasmioBottomSheet(
+        onDismissRequest = onDismiss,
+        title = "候选词",
+        visible = true,
+        fitContent = true,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+        ) {
+            Text(
+                text = "输入时按前缀联想，点选整段填入。例如保存「鸽 行行好吧」后，打「鸽」就会出现。",
+                fontSize = 12.sp,
+                color = colors.secondaryContent,
+                lineHeight = 18.sp,
+            )
+            Spacer(Modifier.height(12.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                PlainTextField(
+                    value = draft,
+                    onValueChange = {
+                        draft = it
+                        if (error != null) error = null
+                    },
+                    placeholder = "新候选词",
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(onDone = { submit() }),
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(colors.systemGray5)
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                )
+                Text(
+                    text = "添加",
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = colors.content,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(colors.systemGray5)
+                        .clickable(onClick = ::submit)
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                )
+            }
+            if (error != null) {
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = error.orEmpty(),
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
+            Spacer(Modifier.height(12.dp))
+            if (phrases.isEmpty()) {
+                Text(
+                    text = "还没有候选词，先加一条吧。",
+                    fontSize = 13.sp,
+                    color = colors.tertiaryContent,
+                    modifier = Modifier.padding(vertical = 12.dp),
+                )
+            } else {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 320.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    items(phrases, key = { it }) { phrase ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(colors.systemGray5.copy(alpha = 0.55f))
+                                .padding(start = 14.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = phrase,
+                                fontSize = 14.sp,
+                                color = colors.content,
+                                modifier = Modifier.weight(1f),
+                                maxLines = 2,
+                            )
+                            GlasmioIconButton(
+                                onClick = { onRemove(phrase) },
+                                modifier = Modifier.size(36.dp),
+                            ) {
+                                SfIcon(
+                                    systemName = "trash",
+                                    contentDescription = "删除",
+                                    fontSize = 14.sp,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.height(8.dp))
         }
     }
 }

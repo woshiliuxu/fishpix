@@ -575,6 +575,30 @@ class SettingsStore(context: Context) {
             .commit()
     }
 
+    /**
+     * 聊天输入口令候选（如「鸽 行行好吧」）。
+     * 未写过时返回内置默认；用户删光后会记下空列表，不再塞回默认。
+     */
+    fun loadChatPhrases(): List<String> {
+        if (!prefs.contains(KEY_CHAT_PHRASES)) return DefaultChatPhrases
+        val raw = prefs.getString(KEY_CHAT_PHRASES, null) ?: return emptyList()
+        return runCatching {
+            val arr = org.json.JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val item = arr.optString(i).trim()
+                    if (item.isNotEmpty()) add(item)
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    fun saveChatPhrases(phrases: List<String>) {
+        val arr = org.json.JSONArray()
+        phrases.map { it.trim() }.filter { it.isNotEmpty() }.distinct().forEach { arr.put(it) }
+        prefs.edit().putString(KEY_CHAT_PHRASES, arr.toString()).commit()
+    }
+
     fun clearComposerDraft() {
         prefs.edit()
             .remove(KEY_DRAFT_TITLE)
@@ -589,5 +613,7 @@ class SettingsStore(context: Context) {
         const val KEY_DRAFT_TAGS = "composer_draft_tags"
         const val KEY_TAIL_ENABLED = "chat_tail_enabled"
         const val KEY_TAIL_TEXT = "chat_tail_text"
+        const val KEY_CHAT_PHRASES = "chat_phrase_suggestions"
+        val DefaultChatPhrases = listOf("鸽 行行好吧")
     }
 }

@@ -15,6 +15,7 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.focus.focusProperties
@@ -52,6 +53,7 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -314,6 +316,7 @@ fun FishPiApp(
     var imeHeight by remember { mutableStateOf(0.dp) }
     // 「修改话题」面板；提交成功后按 topicRevision 自动收起。
     var topicEditVisible by remember { mutableStateOf(false) }
+    var phraseManagerVisible by remember { mutableStateOf(false) }
     var lastTopicRevision by remember { mutableStateOf(0L) }
     // 文章详情滚动到正文标题离开顶栏后，把标题搬到顶栏上。
     var detailTitleVisible by remember { mutableStateOf(false) }
@@ -346,6 +349,16 @@ fun FishPiApp(
         ActivityResultContracts.PickVisualMedia(),
     ) { uri ->
         uri?.let { composerViewModel.uploadAndInsertImage(it, composerImageCursor) }
+    }
+    // 更新下载要状态栏进度：先要通知权限，再启动前台服务。
+    val updateNotificationPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (granted) {
+            updateViewModel.downloadUpdate()
+        } else {
+            copiedHint = "请允许通知权限，才能在状态栏查看下载进度"
+        }
     }
     LaunchedEffect(shellState.composerVisible) {
         if (!shellState.composerVisible) composerFullscreen = false
@@ -1047,6 +1060,10 @@ fun FishPiApp(
                         chatViewModel.clearTopicError()
                         topicEditVisible = true
                     },
+                    onManagePhrases = {
+                        togglePanel(ComposerPanel.None)
+                        phraseManagerVisible = true
+                    },
                     onShowRedPacketComposer = { chatViewModel.showRedPacketComposer(true) },
                     onFlashMessage = { copiedHint = it },
                     interactionViewModel = interactionViewModel,
@@ -1131,6 +1148,15 @@ fun FishPiApp(
                             chatViewModel.clearTopicError()
                             topicEditVisible = false
                         },
+                    )
+                }
+
+                if (phraseManagerVisible) {
+                    ChatPhraseManagerSheet(
+                        phrases = chatState.phrases,
+                        onAdd = { chatViewModel.addPhrase(it) },
+                        onRemove = { chatViewModel.removePhrase(it) },
+                        onDismiss = { phraseManagerVisible = false },
                     )
                 }
 
@@ -1373,13 +1399,8 @@ fun FishPiApp(
                     )
                 }
 
-                // ── 版本提示：点下载后收起卡片后台拉包；完成自动装，失败/缺权限再弹 ──
+                // ── 版本提示：点下载后收起卡片；进度/完成走状态栏，点通知安装 ──
                 updateState.update?.let { info ->
-                    LaunchedEffect(updateState.localApkPath) {
-                        val path = updateState.localApkPath ?: return@LaunchedEffect
-                        if (path.isBlank()) return@LaunchedEffect
-                        updateViewModel.installDownloaded()
-                    }
                     if (updateState.promptVisible) {
                         UpdateAvailableCard(
                             versionLabel = info.versionName.removePrefix("v"),
@@ -1390,7 +1411,19 @@ fun FishPiApp(
                             downloadFailed = updateState.downloadFailed,
                             needInstallPermission = updateState.needInstallPermission,
                             statusHint = updateState.error,
-                            onDownload = { updateViewModel.downloadUpdate() },
+                            onDownload = {
+                                val granted = androidx.core.content.ContextCompat.checkSelfPermission(
+                                    context,
+                                    android.Manifest.permission.POST_NOTIFICATIONS,
+                                ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+                                if (granted) {
+                                    updateViewModel.downloadUpdate()
+                                } else {
+                                    updateNotificationPermissionLauncher.launch(
+                                        android.Manifest.permission.POST_NOTIFICATIONS,
+                                    )
+                                }
+                            },
                             onOpenGithub = {
                                 runCatching {
                                     context.startActivity(
@@ -1708,6 +1741,8 @@ private fun ShellGlassOverlay(
     onTogglePanel: (ComposerPanel) -> Unit,
     /** 打开「修改话题」弹窗（那是真正的输入弹窗，仍走 BottomSheet）。 */
     onEditTopic: () -> Unit,
+    /** 打开候选词管理（输入口令联想）。 */
+    onManagePhrases: () -> Unit = {},
     /** 打开发红包 sheet（P0-3）。 */
     onShowRedPacketComposer: () -> Unit = {},
     /** 轻提示（加入/删除表情包等）。 */
@@ -2309,8 +2344,10 @@ private fun ShellGlassOverlay(
                         quotedTopic = chatState.quotedTopic,
                         quotedMessage = chatState.quotedMessage,
                         focusToken = chatState.inputFocusToken,
+                        phrases = chatState.phrases,
                         backdrop = backdrop,
                         onInputChange = { chatViewModel.setInput(it) },
+                        onPickPhrase = { chatViewModel.insertPhrase(it) },
                         onSend = { chatViewModel.sendMessage() },
                         onClearQuote = { chatViewModel.clearQuote() },
                         onEmoji = onOpenEmoji,
@@ -2365,6 +2402,10 @@ private fun ShellGlassOverlay(
                             onSendRedPacket = {
                                 onTogglePanel(ComposerPanel.None)
                                 onShowRedPacketComposer()
+                            },
+                            onManagePhrases = {
+                                onTogglePanel(ComposerPanel.None)
+                                onManagePhrases()
                             },
                             modifier = Modifier.fillMaxSize(),
                         )
@@ -2706,7 +2747,17 @@ private fun ChatScrollToBottomButton(
  *
  * 有话题时，话题行放在同一块玻璃里、输入行上方，中间一条淡分隔线；
  * 没有话题就只剩输入行，不会像之前那样在输入框外面飘一条独立灰字。
+ *
+ * 输入「鸽」等口令前缀时，上方浮出口令联想，点选整段填入。
  */
+private fun matchChatPhraseSuggestions(input: String, phrases: List<String>): List<String> {
+    val query = input.trimStart()
+    if (query.isEmpty() || phrases.isEmpty()) return emptyList()
+    return phrases.filter { phrase ->
+        phrase != query && phrase.startsWith(query)
+    }
+}
+
 @Composable
 private fun ChatComposer(
     input: String,
@@ -2719,8 +2770,12 @@ private fun ChatComposer(
     quotedMessage: ChatMessage?,
     /** 外部递增（如 @ 某人）时重新抢焦点并弹键盘。 */
     focusToken: Int = 0,
+    /** 用户自定义口令候选；输入前缀时浮在上方。 */
+    phrases: List<String> = emptyList(),
     backdrop: io.github.neoruaa.glasmio.glass.render.backdrops.LayerBackdrop,
     onInputChange: (String) -> Unit,
+    /** 点口令联想：整段写入并聚焦。 */
+    onPickPhrase: (String) -> Unit = {},
     onSend: () -> Unit,
     onClearQuote: () -> Unit,
     onEmoji: () -> Unit,
@@ -2746,16 +2801,40 @@ private fun ChatComposer(
             refocusToken += 1
         }
     }
-    GlassSurface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 6.dp)
-            .heightIn(min = 52.dp),
-        backdrop = backdrop,
-        shape = RoundedCornerShape(26.dp),
-    ) {
-        val colors = GlasmioTheme.colors
-        Column(modifier = Modifier.fillMaxWidth()) {
+    val phraseSuggestions = remember(input, phrases) { matchChatPhraseSuggestions(input, phrases) }
+    val colors = GlasmioTheme.colors
+    Column(modifier = Modifier.fillMaxWidth()) {
+        if (phraseSuggestions.isNotEmpty()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 16.dp, end = 16.dp, bottom = 4.dp)
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                phraseSuggestions.forEach { phrase ->
+                    Text(
+                        text = phrase,
+                        fontSize = 13.sp,
+                        color = colors.content,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(colors.elevatedBackground)
+                            .clickable { onPickPhrase(phrase) }
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                    )
+                }
+            }
+        }
+        GlassSurface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 6.dp)
+                .heightIn(min = 52.dp),
+            backdrop = backdrop,
+            shape = RoundedCornerShape(26.dp),
+        ) {
+            Column(modifier = Modifier.fillMaxWidth()) {
             ChatTopicRow(topic = topic, onQuote = onQuoteTopic)
             if (topic.isNotBlank()) {
                 Box(
@@ -2921,6 +3000,7 @@ private fun ChatComposer(
                         )
                     }
                 }
+            }
             }
         }
     }

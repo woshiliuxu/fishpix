@@ -58,6 +58,8 @@ import com.fishpix.app.data.ReactionItem
 import com.fishpix.app.data.ReactionState
 import com.fishpix.app.data.SessionManager
 import com.fishpix.app.data.UpdateChecker
+import com.fishpix.app.data.UpdateDownloadBus
+import com.fishpix.app.data.UpdateDownloadEvent
 import com.fishpix.app.data.UpdateInfo
 import com.fishpix.app.data.RenderQuality
 import com.fishpix.app.data.SettingsStore
@@ -665,6 +667,11 @@ data class ChatUiState(
     val quotedTopic: String? = null,
     /** 长按消息选择的「引用」目标；与话题引用互斥，设置一方清另一方。 */
     val quotedMessage: ChatMessage? = null,
+    /**
+     * 输入框口令候选（本地可增删）。
+     * 打「鸽」之类前缀时浮在输入栏上方供点选。
+     */
+    val phrases: List<String> = emptyList(),
     /** 撤回请求正在发送的消息 id；防止重复点击。 */
     val revokingMessageId: String? = null,
     /** 正在查看的红包详情；非空时聊天室弹出红包 sheet。 */
@@ -693,6 +700,7 @@ class ChatViewModel(
     private val realtime: ChatRealtimeClient,
     private val images: ImagePipeline,
     private val uploads: UploadRepository,
+    private val settings: SettingsStore,
     session: SessionManager,
 ) : ViewModel() {
     /**
@@ -711,6 +719,7 @@ class ChatViewModel(
             // 冷启动第一帧就闪一块居中空状态（带黄色「重新同步」），而 loading=true 要等
             // LaunchedEffect → start() → refreshAll()，那是第一帧画完之后才跑的。
             loading = !initialToken.isNullOrBlank(),
+            phrases = settings.loadChatPhrases(),
         )
     )
     val state: StateFlow<ChatUiState> = _state.asStateFlow()
@@ -1018,6 +1027,40 @@ class ChatViewModel(
                 inputFocusToken = it.inputFocusToken + 1,
             )
         }
+    }
+
+    /**
+     * 快捷口令（如 `鸽 行行好吧`、`点歌 `）：整段写入输入框并聚焦。
+     * 覆盖当前草稿——口令要干净，别和半截字拼在一起。
+     */
+    fun insertPhrase(phrase: String) {
+        val value = phrase.trimEnd()
+        if (value.isEmpty()) return
+        // 前缀类口令（点歌 / 小冰）保留末尾空格，方便接着打内容。
+        val text = if (phrase.endsWith(' ')) "$value " else value
+        _state.update {
+            it.copy(input = text, inputFocusToken = it.inputFocusToken + 1)
+        }
+    }
+
+    /** 候选词管理：新增一条；过长 / 重复 / 超上限直接忽略。 */
+    fun addPhrase(raw: String): String? {
+        val phrase = raw.trim()
+        if (phrase.isEmpty()) return "内容不能为空"
+        if (phrase.length > MaxPhraseLength) return "最多 $MaxPhraseLength 个字"
+        val current = _state.value.phrases
+        if (current.any { it.equals(phrase, ignoreCase = false) }) return "已经有这条了"
+        if (current.size >= MaxPhraseCount) return "最多保存 $MaxPhraseCount 条"
+        val next = current + phrase
+        settings.saveChatPhrases(next)
+        _state.update { it.copy(phrases = next) }
+        return null
+    }
+
+    fun removePhrase(phrase: String) {
+        val next = _state.value.phrases.filterNot { it == phrase }
+        settings.saveChatPhrases(next)
+        _state.update { it.copy(phrases = next) }
     }
 
     /**
@@ -1479,6 +1522,8 @@ class ChatViewModel(
     private companion object {
         /** 一次最多几张图：够发一组表情包，又不会把上传排成长队。 */
         const val MaxAttachments = 9
+        const val MaxPhraseLength = 64
+        const val MaxPhraseCount = 40
     }
 }
 
@@ -3999,10 +4044,10 @@ data class UpdateUiState(
     val needInstallPermission: Boolean = false,
     /**
      * 更新说明卡片是否盖在界面上。
-     * 点「立即下载」后收起，后台继续下；失败 / 需要权限时再弹出。
+     * 点「立即下载」后收起，进度走状态栏；失败 / 缺安装权限时再弹出。
      */
     val promptVisible: Boolean = false,
-    /** 一次性轻提示（如下载已转到后台）。 */
+    /** 一次性轻提示（如下载已转到后台 / 请点状态栏安装）。 */
     val snackMessage: String? = null,
 )
 
@@ -4011,6 +4056,52 @@ class UpdateViewModel(private val checker: UpdateChecker) : ViewModel() {
     val state: StateFlow<UpdateUiState> = _state.asStateFlow()
 
     val skippedVersion: String get() = checker.skippedVersion()
+
+    init {
+        // 前台下载服务把进度钉在状态栏；这里只接「失败 / 缺权限」好重新弹说明卡。
+        viewModelScope.launch {
+            UpdateDownloadBus.events.collect { event ->
+                when (event) {
+                    is UpdateDownloadEvent.Progress ->
+                        _state.update {
+                            it.copy(downloading = true, downloadProgress = event.percent)
+                        }
+                    is UpdateDownloadEvent.Ready ->
+                        _state.update {
+                            it.copy(
+                                downloading = false,
+                                downloadProgress = 100,
+                                localApkPath = event.path,
+                                downloadFailed = false,
+                                needInstallPermission = false,
+                                promptVisible = false,
+                                snackMessage = "安装包已下载完成，请点状态栏通知安装",
+                            )
+                        }
+                    is UpdateDownloadEvent.Failed ->
+                        _state.update {
+                            it.copy(
+                                downloading = false,
+                                downloadFailed = true,
+                                promptVisible = true,
+                                error = event.message,
+                                snackMessage = null,
+                            )
+                        }
+                    is UpdateDownloadEvent.NeedInstallPermission ->
+                        _state.update {
+                            it.copy(
+                                downloading = false,
+                                localApkPath = event.path,
+                                needInstallPermission = true,
+                                promptVisible = true,
+                                snackMessage = null,
+                            )
+                        }
+                }
+            }
+        }
+    }
 
     /** 每次冷启动都检查；静默失败。有新版本就弹卡，点「继续摸鱼」只关本次。 */
     fun checkOnStartup(currentVersion: String) {
@@ -4063,8 +4154,8 @@ class UpdateViewModel(private val checker: UpdateChecker) : ViewModel() {
     }
 
     /**
-     * 点「立即下载」：立刻收起说明卡，协程里后台拉 APK。
-     * 没有直链 / 下载失败 → 再弹出卡片走 GitHub；成功则自动调安装。
+     * 点「立即下载」：收起说明卡，交给前台服务后台拉包。
+     * 进度 / 完成都在状态栏；点通知再安装。没有直链或下载失败再弹卡。
      */
     fun downloadUpdate() {
         val info = _state.value.update ?: return
@@ -4089,44 +4180,15 @@ class UpdateViewModel(private val checker: UpdateChecker) : ViewModel() {
                 localApkPath = null,
                 needInstallPermission = false,
                 promptVisible = false,
-                snackMessage = "已在后台下载，完成后会提示安装",
+                snackMessage = "已在后台下载，完成后请点状态栏安装",
             )
         }
-        viewModelScope.launch {
-            val result = checker.downloadApk(url) { pct ->
-                _state.update { s -> s.copy(downloadProgress = pct) }
-            }
-            result.fold(
-                onSuccess = { file ->
-                    _state.update {
-                        it.copy(
-                            downloading = false,
-                            downloadProgress = 100,
-                            localApkPath = file.absolutePath,
-                            // 安装器能直接起来就不弹卡；缺权限时 installDownloaded 会再打开。
-                            promptVisible = false,
-                            snackMessage = "下载完成，正在打开安装…",
-                        )
-                    }
-                },
-                onFailure = { err ->
-                    _state.update {
-                        it.copy(
-                            downloading = false,
-                            downloadFailed = true,
-                            promptVisible = true,
-                            error = err.message?.takeIf { m -> m.isNotBlank() } ?: "下载失败",
-                            snackMessage = null,
-                        )
-                    }
-                },
-            )
-        }
+        checker.startBackgroundDownload(url, info.versionName)
     }
 
-    /** 下载完成后调起安装；缺权限时标记 [UpdateUiState.needInstallPermission] 并重新弹卡。 */
+    /** 说明卡「继续安装」：缺权限引导后仍可从应用内再试一次。 */
     fun installDownloaded(): Boolean {
-        val path = _state.value.localApkPath ?: return false
+        val path = _state.value.localApkPath ?: checker.cachedApkPath()?.absolutePath ?: return false
         val file = java.io.File(path)
         if (!file.isFile) {
             _state.update {
@@ -4184,6 +4246,7 @@ class AppViewModelFactory(private val container: AppContainer) : ViewModelProvid
                 container.realtimeClient,
                 container.imagePipeline,
                 container.uploadRepository,
+                container.settings,
                 container.session,
             ) as T
         modelClass.isAssignableFrom(ProfileViewModel::class.java) ->
