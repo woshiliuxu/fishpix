@@ -295,6 +295,12 @@ fun FishPiApp(
     val detailOpen = articleState.selectedArticleId != null || articleState.detail != null
     // 点进文章就立刻切顶栏（返回 + 右侧占位），别等正文到了才撤掉列表右上角按钮——那一下会右闪。
     val detailChrome = detailOpen || !articleState.openingArticleId.isNullOrBlank()
+    // 评论头像等从「详情内」打开个人页时，个人页必须盖在详情之上；
+    // 从个人页再进文章时则详情盖回来。靠这个开关决定绘制与返回优先级。
+    var profileAboveDetail by remember { mutableStateOf(false) }
+    // 个人页盖在详情上时，顶栏/返回/胶囊都归个人页，不能再当「详情态」。
+    val profileCoveringDetail = profileAboveDetail && shellState.viewingUser != null
+    val effectiveDetailChrome = detailChrome && !profileCoveringDetail
     // 聊天室正在翻历史时为 true：底部导航收起，只留输入栏。
     var chatHistoryMode by remember { mutableStateOf(false) }
     // 翻历史时累计的未读条数：ChatScreen 上报，玻璃层据此决定「回到底部」圆钮的显隐。
@@ -319,6 +325,7 @@ fun FishPiApp(
     // 剪贴板复制结果提示。
     var copiedHint by remember { mutableStateOf<String?>(null) }
     val clipboardManager = LocalClipboardManager.current
+    val appScope = rememberCoroutineScope()
 
     // ── P0-4 评论输入弹层 / P0-5 表态选择 ──
     var commentInputVisible by remember { mutableStateOf(false) }
@@ -477,8 +484,9 @@ fun FishPiApp(
     BackHandler(enabled = !loginVisible && shellState.searchVisible) {
         shellViewModel.toggleSearch()
     }
-    BackHandler(enabled = !loginVisible && shellState.viewingUser != null) {
+    BackHandler(enabled = !loginVisible && shellState.viewingUser != null && !profileCoveringDetail) {
         shellViewModel.closeUser()
+        profileAboveDetail = false
     }
     BackHandler(enabled = !loginVisible && shellState.viewingMine != null) {
         shellViewModel.closeMine()
@@ -493,8 +501,14 @@ fun FishPiApp(
     BackHandler(enabled = !loginVisible && pmDetailOpen && !detailOpen && !shellState.settingsVisible) {
         conversationViewModel.closeConversation()
     }
-    BackHandler(enabled = !loginVisible && detailChrome) {
+    // 个人页盖在详情上时关掉详情 handler，让后面注册的 profileCovering 优先。
+    BackHandler(enabled = !loginVisible && effectiveDetailChrome) {
         articleViewModel.closeDetail()
+    }
+    // 详情内点头像打开的个人页：后注册，返回先关个人页，文章仍在下面。
+    BackHandler(enabled = !loginVisible && profileCoveringDetail) {
+        shellViewModel.closeUser()
+        profileAboveDetail = false
     }
     // ── P0-6/8/9/11 新子页：注册在详情之后，详情开着时（盖在它们上面）返回先关详情 ──
     BackHandler(
@@ -519,7 +533,12 @@ fun FishPiApp(
 
     // 打开某人的个人页 / 我的内容某个入口时同步触发对应 ViewModel 的加载。
     LaunchedEffect(shellState.viewingUser) {
-        shellState.viewingUser?.let { userProfileViewModel.open(it) }
+        val user = shellState.viewingUser
+        if (user == null) {
+            profileAboveDetail = false
+        } else {
+            userProfileViewModel.open(user)
+        }
     }
     LaunchedEffect(shellState.viewingMine) {
         shellState.viewingMine?.let { myContentViewModel.open(it) }
@@ -699,11 +718,17 @@ fun FishPiApp(
         val openUser: (String) -> Unit = { userName ->
             shellViewModel.setOnlineSheetVisible(false)
             composerPanel = ComposerPanel.None
+            // 详情开着时个人页要盖上来；从个人页再进文章会由 openArticle 清掉这个标记。
+            if (detailChrome) profileAboveDetail = true
             shellViewModel.openUser(userName)
+        }
+        val openArticle: (String) -> Unit = { articleId ->
+            profileAboveDetail = false
+            articleViewModel.openArticle(articleId)
         }
         fun handleContentLink(raw: String) {
             when (val target = FishPiLinks.resolve(raw)) {
-                is FishPiLinkTarget.Article -> articleViewModel.openArticle(target.articleId)
+                is FishPiLinkTarget.Article -> openArticle(target.articleId)
                 is FishPiLinkTarget.Member -> openUser(target.userName)
                 is FishPiLinkTarget.Breezemoon -> {
                     // 清风明月是聊天室子页：先切到聊天室再打开，避免从文章栈进不去。
@@ -756,6 +781,7 @@ fun FishPiApp(
                             loginRequested = true
                         },
                         onOpenUser = openUser,
+                        onOpenArticle = openArticle,
                         onOpenLink = { handleContentLink(it) },
                         onOpenMine = { shellViewModel.openMine(it) },
                         articleViewModel = articleViewModel,
@@ -771,6 +797,7 @@ fun FishPiApp(
                         onChatUnseenChange = { chatUnseenCount = it },
                         chatScrollToBottomToken = chatScrollToBottom,
                         onLongPressMessage = { target -> messageActionTarget = target },
+                        onAtUser = { userName -> chatViewModel.atUser(userName) },
                         onOpenRedPacket = { message ->
                             chatViewModel.openRedPacket(message.id, authState.userName)
                         },
@@ -802,7 +829,7 @@ fun FishPiApp(
                             },
                             onPublished = { articleId ->
                                 shellViewModel.setComposerVisible(false)
-                                articleViewModel.openArticle(articleId)
+                                openArticle(articleId)
                             },
                             modifier = Modifier.fillMaxSize().background(fishPiBackdropColor()),
                         )
@@ -821,7 +848,9 @@ fun FishPiApp(
                             modifier = Modifier.fillMaxSize().background(fishPiBackdropColor()),
                         )
                     }
-                    if (shellState.viewingUser != null) {
+                    // 个人页默认画在详情之下（个人页→文章时详情盖上来）。
+                    // 从详情评论头像进来时 profileCoveringDetail=true，改到详情之后再画。
+                    if (shellState.viewingUser != null && !profileCoveringDetail) {
                         val profile = userProfileState.profile
                         val isSelf = profile != null &&
                             profile.userName.isNotBlank() &&
@@ -830,7 +859,7 @@ fun FishPiApp(
                             state = userProfileState,
                             contentPadding = PaddingValues(top = top, bottom = bottom),
                             onSectionSelected = { userProfileViewModel.loadSection(it) },
-                            onOpenArticle = { articleViewModel.openArticle(it) },
+                            onOpenArticle = openArticle,
                             onOpenUser = openUser,
                             onRetry = { userProfileViewModel.loadSection(userProfileState.section, force = true) },
                             onLoadMore = { userProfileViewModel.loadMore() },
@@ -842,7 +871,7 @@ fun FishPiApp(
                         MyContentScreen(
                             state = myContentState,
                             contentPadding = PaddingValues(top = top, bottom = bottom),
-                            onOpenArticle = { articleViewModel.openArticle(it) },
+                            onOpenArticle = openArticle,
                             onOpenUser = openUser,
                             onRetry = { myContentViewModel.open(myContentState.section ?: return@MyContentScreen, force = true) },
                             modifier = Modifier.fillMaxSize().background(fishPiBackdropColor()),
@@ -854,7 +883,7 @@ fun FishPiApp(
                             state = profileState,
                             section = section,
                             contentPadding = PaddingValues(top = top, bottom = bottom),
-                            onOpenArticle = { articleViewModel.openArticle(it) },
+                            onOpenArticle = openArticle,
                             onOpenUser = openUser,
                             onRetry = { profileViewModel.loadMySection(section, force = true) },
                             onLoadMore = { profileViewModel.loadMoreMySection() },
@@ -932,7 +961,7 @@ fun FishPiApp(
                             contentPadding = PaddingValues(top = top, bottom = bottom),
                             topBarInset = insets.statusBar + TopBarBandHeight,
                             onBack = { articleViewModel.closeDetail() },
-                            onRetry = { articleState.selectedArticleId?.let { articleViewModel.openArticle(it) } },
+                            onRetry = { articleState.selectedArticleId?.let { openArticle(it) } },
                             onTitleVisible = { detailTitleVisible = it },
                             onOpenUser = openUser,
                             onLoadMoreComments = { commentViewModel.loadMore() },
@@ -958,6 +987,24 @@ fun FishPiApp(
                             modifier = Modifier.fillMaxSize().background(fishPiBackdropColor()),
                         )
                     }
+                    // 详情内点头像：个人页盖在详情之上（返回先关个人页，文章还在）。
+                    if (shellState.viewingUser != null && profileCoveringDetail) {
+                        val profile = userProfileState.profile
+                        val isSelf = profile != null &&
+                            profile.userName.isNotBlank() &&
+                            profile.userName.equals(authState.userName, ignoreCase = true)
+                        UserProfileScreen(
+                            state = userProfileState,
+                            contentPadding = PaddingValues(top = top, bottom = bottom),
+                            onSectionSelected = { userProfileViewModel.loadSection(it) },
+                            onOpenArticle = openArticle,
+                            onOpenUser = openUser,
+                            onRetry = { userProfileViewModel.loadSection(userProfileState.section, force = true) },
+                            onLoadMore = { userProfileViewModel.loadMore() },
+                            reserveSocialActions = authState.isLoggedIn && profile != null && !isSelf,
+                            modifier = Modifier.fillMaxSize().background(fishPiBackdropColor()),
+                        )
+                    }
                 }
             },
             overlayContent = { backdrop ->
@@ -971,8 +1018,10 @@ fun FishPiApp(
                     userProfileState = userProfileState,
                     myContentState = myContentState,
                     detailOpen = detailOpen,
-                    detailChrome = detailChrome,
+                    detailChrome = effectiveDetailChrome,
                     detailTitleVisible = detailTitleVisible,
+                    profileCoveringDetail = profileCoveringDetail,
+                    onProfileAboveDetailChange = { profileAboveDetail = it },
                     tabsVisible = tabsVisible,
                     searchVisible = searchVisible,
                     insets = insets,
@@ -999,6 +1048,7 @@ fun FishPiApp(
                         topicEditVisible = true
                     },
                     onShowRedPacketComposer = { chatViewModel.showRedPacketComposer(true) },
+                    onFlashMessage = { copiedHint = it },
                     interactionViewModel = interactionViewModel,
                     interactionState = interactionState,
                     onCommentJump = {
@@ -1104,6 +1154,18 @@ fun FishPiApp(
                             messageActionTarget = null
                             revokeConfirmTarget = msg
                         },
+                        onAddEmoji = { url ->
+                            // 先给即时反馈：网络返回前用户也能看到提示（以前只在结束后闪一下，容易错过）。
+                            copiedHint = "正在加入表情包…"
+                            // 用外层 scope：菜单 dismiss 后 let 块会离开组合，局部 scope 会被取消。
+                            appScope.launch {
+                                copiedHint = runCatching {
+                                    emojiViewModel.addEmojiFromUrl(url)
+                                }.getOrElse { err ->
+                                    err.message?.takeIf { it.isNotBlank() } ?: "加入表情包失败"
+                                }
+                            }
+                        },
                     )
                 }
                 revokeConfirmTarget?.let { target ->
@@ -1192,6 +1254,9 @@ fun FishPiApp(
                         onEnsureEmoji = { emojiViewModel.load() },
                         onLoadEmojiGroup = { emojiViewModel.loadGroup(it) },
                         onRetryEmoji = { emojiViewModel.load(force = true) },
+                        onAddEmojiFromUri = { uri -> emojiViewModel.addEmojiFromUri(uri) },
+                        onDeleteEmoji = { item -> emojiViewModel.removeEmoji(item) },
+                        onEmojiFlash = { copiedHint = it },
                         onSubmit = { text -> commentViewModel.postComment(text) },
                         onDismiss = {
                             commentInputVisible = false
@@ -1345,17 +1410,24 @@ fun FishPiApp(
                     }
                 }
 
-                // 轻提示：复制成功 / 更新已转后台下载。
+                // 轻提示：复制成功 / 加入表情包 / 更新已转后台下载。
+                // 偏上一点，避免被聊天输入栏 / 面板挡住中心。
                 val toastText = copiedHint ?: updateState.snackMessage
                 toastText?.let { hint ->
+                    val holdMs = when {
+                        hint.startsWith("正在") -> 12_000L // 等结果覆盖；结果到了会换文案重进此块
+                        else -> 2200L
+                    }
                     LaunchedEffect(hint) {
-                        kotlinx.coroutines.delay(1800)
+                        kotlinx.coroutines.delay(holdMs)
                         if (copiedHint == hint) copiedHint = null
                         if (updateState.snackMessage == hint) updateViewModel.consumeSnackMessage()
                     }
                     Box(
                         modifier = Modifier
-                            .align(Alignment.Center)
+                            .align(Alignment.TopCenter)
+                            .statusBarsPadding()
+                            .padding(top = TopBarBandHeight + 12.dp)
                             .clip(RoundedCornerShape(14.dp))
                             .background(GlasmioTheme.colors.elevatedBackground)
                             .padding(horizontal = 18.dp, vertical = 10.dp),
@@ -1394,6 +1466,7 @@ private fun ShellContent(
     onShowLogin: () -> Unit,
     onLogout: () -> Unit,
     onOpenUser: (String) -> Unit,
+    onOpenArticle: (String) -> Unit,
     onOpenLink: (String) -> Unit = {},
     onOpenMine: (MineSection) -> Unit,
     articleViewModel: ArticleViewModel,
@@ -1410,6 +1483,8 @@ private fun ShellContent(
     chatScrollToBottomToken: Int,
     /** 长按消息 → 主壳弹出贴气泡操作横条。 */
     onLongPressMessage: (MessageMenuTarget) -> Unit = {},
+    /** 长按头像 → 输入框插入 @登录名。 */
+    onAtUser: (String) -> Unit = {},
     /** 点红包卡片 → 打开红包详情（P0-3）。 */
     onOpenRedPacket: (ChatMessage) -> Unit = {},
     /** 文章页右下角浮动「发帖」按钮 → 打开发帖页（P0-6）。 */
@@ -1458,6 +1533,7 @@ private fun ShellContent(
                 onOpenUser = onOpenUser,
                 onOpenLink = onOpenLink,
                 onLongPressMessage = onLongPressMessage,
+                onAtUser = onAtUser,
                 onOpenRedPacket = onOpenRedPacket,
                 onHistoryModeChange = onChatHistoryModeChange,
                 onUnseenCountChange = onChatUnseenChange,
@@ -1472,7 +1548,7 @@ private fun ShellContent(
                 contentPadding = contentPadding,
                 topBarInset = topBarInset,
                 onTypeSelected = { type -> articleViewModel.loadArticles(type) },
-                onArticleClick = { articleViewModel.openArticle(it) },
+                onArticleClick = onOpenArticle,
                 onRetry = { type -> articleViewModel.loadArticles(type, force = true) },
                 onOpenUser = onOpenUser,
                 onLoadMore = { type -> articleViewModel.loadMore(type) },
@@ -1490,7 +1566,7 @@ private fun ShellContent(
                             .orEmpty()
                     }
                     when {
-                        articleId.isNotBlank() -> articleViewModel.openArticle(articleId)
+                        articleId.isNotBlank() -> onOpenArticle(articleId)
                         item.category == "following" && item.actorUserName.isNotBlank() -> {
                             onOpenUser(item.actorUserName)
                         }
@@ -1556,6 +1632,13 @@ private fun ShellContent(
                             },
                             onLoadGroup = { emojiViewModel.loadGroup(it) },
                             onRetry = { emojiViewModel.load(force = true) },
+                            onAddFromUri = { uri -> emojiViewModel.addEmojiFromUri(uri) },
+                            onDelete = { item -> emojiViewModel.removeEmoji(item) },
+                            onFlash = { msg ->
+                                android.widget.Toast
+                                    .makeText(context, msg, android.widget.Toast.LENGTH_SHORT)
+                                    .show()
+                            },
                             modifier = Modifier.fillMaxSize(),
                         )
                     },
@@ -1596,6 +1679,9 @@ private fun ShellGlassOverlay(
     /** 顶栏/底栏立刻切到详情态（含 opening），避免右上角按钮先右闪再消失。 */
     detailChrome: Boolean = detailOpen,
     detailTitleVisible: Boolean,
+    /** 详情内打开的个人页盖在上面时，关掉详情胶囊等。 */
+    profileCoveringDetail: Boolean = false,
+    onProfileAboveDetailChange: (Boolean) -> Unit = {},
     tabsVisible: Boolean,
     searchVisible: Boolean,
     insets: ShellInsets,
@@ -1624,6 +1710,8 @@ private fun ShellGlassOverlay(
     onEditTopic: () -> Unit,
     /** 打开发红包 sheet（P0-3）。 */
     onShowRedPacketComposer: () -> Unit = {},
+    /** 轻提示（加入/删除表情包等）。 */
+    onFlashMessage: (String) -> Unit = {},
     /** 详情悬浮胶囊：互动 ViewModel 与状态（点赞态、表态）。 */
     interactionViewModel: InteractionViewModel,
     interactionState: InteractionUiState,
@@ -1853,7 +1941,10 @@ private fun ShellGlassOverlay(
                         }
                         viewingUser != null -> {
                             {
-                                GlasmioIconButton(onClick = { shellViewModel.closeUser() }) {
+                                GlasmioIconButton(onClick = {
+                                    shellViewModel.closeUser()
+                                    onProfileAboveDetailChange(false)
+                                }) {
                                     SfIcon(
                                         systemName = "chevron.left",
                                         contentDescription = "返回",
@@ -2217,6 +2308,7 @@ private fun ShellGlassOverlay(
                         attachments = chatState.attachments,
                         quotedTopic = chatState.quotedTopic,
                         quotedMessage = chatState.quotedMessage,
+                        focusToken = chatState.inputFocusToken,
                         backdrop = backdrop,
                         onInputChange = { chatViewModel.setInput(it) },
                         onSend = { chatViewModel.sendMessage() },
@@ -2283,6 +2375,9 @@ private fun ShellGlassOverlay(
                             onPickImage = { name, url -> chatViewModel.addSticker(name, url) },
                             onLoadGroup = { emojiViewModel.loadGroup(it) },
                             onRetry = { emojiViewModel.load(force = true) },
+                            onAddFromUri = { uri -> emojiViewModel.addEmojiFromUri(uri) },
+                            onDelete = { item -> emojiViewModel.removeEmoji(item) },
+                            onFlash = onFlashMessage,
                             modifier = Modifier.fillMaxSize(),
                         )
                         ComposerPanel.None -> Unit
@@ -2339,7 +2434,7 @@ private fun ShellGlassOverlay(
             }
 
             // 他人主页：右下角两颗圆钮（关注 / 发消息），材质跟右上角刷新、发帖豆豆同一套。
-            // 文章详情叠在个人页上时必须藏掉，否则会压在详情右下角。
+            // detailChrome 已在外层按「个人页是否盖住详情」折算；盖住时这里会显示。
             if (viewingUser != null && isLoggedIn && !detailChrome) {
                 val profile = userProfileState.profile
                 val isSelf = profile != null &&
@@ -2379,6 +2474,7 @@ private fun ShellGlassOverlay(
                             GlasmioIconButton(
                                 onClick = {
                                     shellViewModel.closeUser()
+                                    onProfileAboveDetailChange(false)
                                     shellViewModel.selectTab(AppTab.Messages)
                                     conversationViewModel?.openByUserName(
                                         userName = profile.userName,
@@ -2479,7 +2575,8 @@ private fun ShellGlassOverlay(
             // ── 文章详情悬浮操作胶囊：自下而上滑入 / 滑出。
             AnimatedVisibility(
                 // 正文还没到时不挂胶囊，避免 opening 阶段空壳闪一下。
-                visible = detailOpen && detailCapsuleVisible,
+                // 个人页盖在详情上时也不挂，否则会穿帮露在个人页底部。
+                visible = detailOpen && detailCapsuleVisible && !profileCoveringDetail,
                 enter = slideInVertically(tween(240)) { it } + fadeIn(tween(180)),
                 exit = slideOutVertically(tween(200)) { it } + fadeOut(tween(150)),
                 modifier = Modifier.align(Alignment.CenterHorizontally),
@@ -2620,6 +2717,8 @@ private fun ChatComposer(
     quotedTopic: String?,
     /** 长按消息引用；与话题引用互斥，对齐 UniApp quote-indicator。 */
     quotedMessage: ChatMessage?,
+    /** 外部递增（如 @ 某人）时重新抢焦点并弹键盘。 */
+    focusToken: Int = 0,
     backdrop: io.github.neoruaa.glasmio.glass.render.backdrops.LayerBackdrop,
     onInputChange: (String) -> Unit,
     onSend: () -> Unit,
@@ -2779,7 +2878,8 @@ private fun ChatComposer(
                     visualTransformation = EmojiDisplayTransformation,
                     // 发完还可能继续打，键盘别收；回车只换行，发送靠右侧按钮。
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Default),
-                    refocusToken = refocusToken,
+                    // 本地 token：发完保键盘；外部 focusToken：@ 完立刻聚焦弹键盘。
+                    refocusToken = refocusToken + focusToken,
                     modifier = Modifier
                         .weight(1f)
                         .padding(horizontal = 6.dp, vertical = 8.dp)
@@ -2847,6 +2947,9 @@ private fun CommentInputSheet(
     onEnsureEmoji: () -> Unit,
     onLoadEmojiGroup: (String) -> Unit,
     onRetryEmoji: () -> Unit,
+    onAddEmojiFromUri: suspend (Uri) -> String,
+    onDeleteEmoji: suspend (com.fishpix.app.data.EmojiItem) -> String,
+    onEmojiFlash: (String) -> Unit = {},
     onSubmit: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -3051,6 +3154,9 @@ private fun CommentInputSheet(
                     },
                     onLoadGroup = onLoadEmojiGroup,
                     onRetry = onRetryEmoji,
+                    onAddFromUri = onAddEmojiFromUri,
+                    onDelete = onDeleteEmoji,
+                    onFlash = onEmojiFlash,
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(MinPanelHeight),

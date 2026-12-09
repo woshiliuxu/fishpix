@@ -85,6 +85,50 @@ private val BulletMark = Regex("""^[-*+]\s+""")
 private val NumberMark = Regex("""^\d{1,3}[.)]\s+""")
 private val ImageOnly = Regex("""^!\[([^\]]*)]\(([^)\s]+)\)$""")
 private val TableDivider = Regex("""^\|?[\s:|-]+\|[\s:|-]*$""")
+/**
+ * 聊天室引用头（网页 / UniApp 共用格式）：
+ * `##### 引用 @昵称 [↩](https://fishpi.cn/cr#chatroom… "跳转至原消息")`
+ * 嵌套在 `>` 里时若原样留下，气泡会露出一串井号。
+ */
+private val ChatQuoteHeader = Regex(
+    """^(?:#{1,6}\s+)?引用\s+@(.+?)(?:\s+\[↩].*)?\s*$""",
+)
+
+/** 把引用头收成「引用 @昵称」，去掉 `#####` 和跳转链。 */
+internal fun tidyChatQuoteLine(raw: String): String {
+    val trimmed = raw.trim()
+    val match = ChatQuoteHeader.find(trimmed) ?: return raw
+    return "引用 @${match.groupValues[1].trim()}"
+}
+
+/**
+ * 引用 / @ 协议写的是登录 userName，气泡旁显示的是昵称。
+ * 渲染前按对照表替换；对不上的保持原样。发送仍写 userName。
+ */
+internal fun resolveChatQuoteDisplayNames(
+    source: String,
+    nameByUser: Map<String, String>,
+): String {
+    if (nameByUser.isEmpty()) return source
+    var result = source
+    if (result.contains("引用 @")) {
+        result = Regex("""引用\s+@([^\s\[\]\n]+)""").replace(result) { match ->
+            val userName = match.groupValues[1]
+            val label = nameByUser[userName.lowercase()].orEmpty().ifBlank { userName }
+            "引用 @$label"
+        }
+    }
+    if (result.contains('@')) {
+        // 只替换对照表里有的登录名，避免把普通单词 / 邮箱误当成 @。
+        result = Regex("""(?<![A-Za-z0-9_])@([A-Za-z0-9_-]{1,64})""").replace(result) { match ->
+            val userName = match.groupValues[1]
+            val label = nameByUser[userName.lowercase()] ?: return@replace match.value
+            if (label.isBlank() || label.equals(userName, ignoreCase = true)) match.value
+            else "@$label"
+        }
+    }
+    return result
+}
 
 internal fun parseMiniBlocks(source: String): List<MiniBlock> {
     val lines = source.replace("\r\n", "\n").replace('\r', '\n').split('\n')
@@ -127,7 +171,8 @@ internal fun parseMiniBlocks(source: String): List<MiniBlock> {
                     while (body.startsWith(">")) {
                         body = body.removePrefix(">").trimStart()
                     }
-                    quoted += body
+                    // 嵌套引用头也会带 #####，这里一并收干净。
+                    quoted += tidyChatQuoteLine(body)
                     i++
                 }
                 val kept = quoted.dropLastWhile { it.isBlank() }.filter { it.isNotBlank() }
@@ -140,9 +185,8 @@ internal fun parseMiniBlocks(source: String): List<MiniBlock> {
                 val level = match.groupValues[1].length
                 val headingText = match.groupValues[2].trim()
                 // 聊天室引用头：`##### 引用 @昵称 [↩](...)` → 收成一行引用元信息。
-                val quoteMeta = Regex("""^引用\s+@(.+?)(?:\s+\[↩].*)?$""").find(headingText)
-                if (level >= 5 && quoteMeta != null) {
-                    out += MiniBlock.Quote(listOf("引用 @${quoteMeta.groupValues[1].trim()}"))
+                if (level >= 5 && ChatQuoteHeader.matches(headingText)) {
+                    out += MiniBlock.Quote(listOf(tidyChatQuoteLine(headingText)))
                 } else {
                     out += MiniBlock.Heading(level, headingText)
                 }

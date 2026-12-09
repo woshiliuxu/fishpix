@@ -93,7 +93,8 @@ private fun readableError(error: Exception): String = error.toAppError().userMes
  */
 private fun sanitizeQuotedContent(raw: String): String {
     var text = raw
-        .replace(Regex("""(?m)^#{1,6}\s*引用\b.*$"""), "")
+        // 嵌套引用头（含 #####）整行丢掉，摘要里不要井号 / 跳转链。
+        .replace(Regex("""(?m)^(?:#{1,6}\s+)?引用\s+@.*$"""), "")
         .replace(Regex("""(?m)^>\s?"""), "")
         .replace(Regex("""!\[[^\]]*]\([^)]*\)"""), "[图片]")
         .replace(Regex("""<[^>]*>"""), "")
@@ -631,6 +632,11 @@ data class ChatUiState(
     val loading: Boolean = false,
     val sending: Boolean = false,
     val input: String = "",
+    /**
+     * 递增时聊天输入框重新抢焦点并弹键盘。
+     * 长按头像 / 菜单 @ 后要对齐 UniApp：插完 `@登录名` 立刻能接着打字。
+     */
+    val inputFocusToken: Int = 0,
     val error: String? = null,
     val requiresLogin: Boolean = true,
     val pendingIdempotencyKey: String? = null,
@@ -1001,12 +1007,17 @@ class ChatViewModel(
         _state.update { it.copy(quotedMessage = message, quotedTopic = null) }
     }
 
-    /** 点消息头像 / 昵称菜单里的「@他」：把 @用户名 插进输入框。 */
+    /** 长按头像或菜单「@」：把 `@登录名` 插进输入框，并聚焦弹键盘（对齐 UniApp atUser）。 */
     fun atUser(userName: String) {
         if (userName.isBlank()) return
         val current = _state.value.input
         val needsSpace = current.isNotEmpty() && !current.endsWith(' ')
-        _state.update { it.copy(input = current + (if (needsSpace) " " else "") + "@$userName ") }
+        _state.update {
+            it.copy(
+                input = current + (if (needsSpace) " " else "") + "@$userName ",
+                inputFocusToken = it.inputFocusToken + 1,
+            )
+        }
     }
 
     /**
@@ -1359,7 +1370,8 @@ class ChatViewModel(
         // 消息引用沿用 1.x 的网页端兼容格式（标题行 + 引用块）。
         val content = buildString {
             if (quotedMsg != null) {
-                append("##### 引用 @${quotedMsg.authorName.ifBlank { quotedMsg.authorUserName }} ")
+                // 协议位必须是登录 userName（网页 / UniApp 同款）；昵称只在本地渲染时替换。
+                append("##### 引用 @${quotedMsg.authorUserName.ifBlank { quotedMsg.authorName }} ")
                 append("[↩](https://fishpi.cn/cr#chatroom${quotedMsg.id} \"跳转至原消息\")\n\n")
                 // 对齐 UniApp prepareQuoteData：剥嵌套引用 / HTML，截短，避免多重引用越套越丑。
                 val quoteBody = sanitizeQuotedContent(quotedMsg.content)
@@ -2205,9 +2217,15 @@ data class EmojiUiState(
     val loadingGroupId: String? = null,
     val error: String? = null,
     val loaded: Boolean = false,
+    /** 正在上传加入 / 删除。 */
+    val managing: Boolean = false,
 )
 
-class EmojiViewModel(private val repository: EmojiRepository) : ViewModel() {
+class EmojiViewModel(
+    private val repository: EmojiRepository,
+    private val images: ImagePipeline,
+    private val uploads: UploadRepository,
+) : ViewModel() {
     private val _state = MutableStateFlow(EmojiUiState())
     val state: StateFlow<EmojiUiState> = _state.asStateFlow()
 
@@ -2254,6 +2272,59 @@ class EmojiViewModel(private val repository: EmojiRepository) : ViewModel() {
                     it.copy(loadingGroupId = null, itemsByGroup = it.itemsByGroup + (groupId to emptyList()))
                 }
             }
+        }
+    }
+
+    private fun invalidateAndReload() {
+        _state.update { it.copy(itemsByGroup = emptyMap(), loaded = false) }
+        load(force = true)
+    }
+
+    /**
+     * 把聊天室图片登记进本人表情包。
+     * @return 成功提示；失败抛给调用方用 toast。
+     */
+    suspend fun addEmojiFromUrl(url: String): String {
+        val trimmed = url.trim()
+        require(trimmed.startsWith("https://", ignoreCase = true)) { "只能添加 HTTPS 图片" }
+        repository.addEmojiByUrl(trimmed)
+        // 立刻重拉分组，表情面板开着时也能看到新图（最新在前由 UI 反转）。
+        invalidateAndReload()
+        return "已加入表情包"
+    }
+
+    /**
+     * 对齐 UniApp「我的表情」左上角 +：相册选图 → 上传 → 登记到全部组。
+     */
+    suspend fun addEmojiFromUri(uri: android.net.Uri): String {
+        if (_state.value.managing) error("正在处理，请稍候")
+        _state.update { it.copy(managing = true) }
+        return try {
+            val prepared = images.prepare(uri)
+            val url = uploads.uploadImage(prepared.bytes, prepared.fileName, prepared.mimeType)
+            repository.addEmojiByUrl(url)
+            invalidateAndReload()
+            "添加表情成功"
+        } finally {
+            _state.update { it.copy(managing = false) }
+        }
+    }
+
+    /** 对齐 UniApp 长按删除：从「全部」组移出（会同步其它组）。 */
+    suspend fun removeEmoji(item: EmojiItem): String {
+        val groupId = item.groupId.ifBlank {
+            _state.value.myGroups.firstOrNull { it.type == 1 }?.id
+                ?: _state.value.myGroups.firstOrNull()?.id.orEmpty()
+        }
+        require(groupId.isNotBlank() && item.id.isNotBlank()) { "无法删除这个表情" }
+        if (_state.value.managing) error("正在处理，请稍候")
+        _state.update { it.copy(managing = true) }
+        return try {
+            repository.removeEmoji(groupId, item.id)
+            invalidateAndReload()
+            "删除成功"
+        } finally {
+            _state.update { it.copy(managing = false) }
         }
     }
 }
@@ -4124,7 +4195,11 @@ class AppViewModelFactory(private val container: AppContainer) : ViewModelProvid
         modelClass.isAssignableFrom(NotificationViewModel::class.java) ->
             NotificationViewModel(container.notificationRepository, container.realtimeHub, container.session) as T
         modelClass.isAssignableFrom(EmojiViewModel::class.java) ->
-            EmojiViewModel(container.emojiRepository) as T
+            EmojiViewModel(
+                container.emojiRepository,
+                container.imagePipeline,
+                container.uploadRepository,
+            ) as T
         modelClass.isAssignableFrom(UserProfileViewModel::class.java) ->
             UserProfileViewModel(container.userRepository) as T
         modelClass.isAssignableFrom(MyContentViewModel::class.java) ->

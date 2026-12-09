@@ -236,6 +236,8 @@ fun ChatScreen(
     onOpenLink: (String) -> Unit = {},
     /** 长按消息：弹出贴气泡的操作横条（复制 / 引用 / @ / 复读 / 撤回）。 */
     onLongPressMessage: (MessageMenuTarget) -> Unit = {},
+    /** 长按头像：对齐 UniApp `atUser`，把 `@登录名` 插进输入框。 */
+    onAtUser: (String) -> Unit = {},
     /** 点红包卡片：打开红包详情（P0-3）。参数是红包消息 id（即红包 ID）。 */
     onOpenRedPacket: (ChatMessage) -> Unit = {},
     /** 用户是否正在翻历史（不在底部）：主壳据此把底部导航收起来，只留输入栏。 */
@@ -604,7 +606,19 @@ fun ChatScreen(
                     .padding(contentPadding)
                     .align(Alignment.TopCenter),
             )
-            else -> LazyColumn(
+            else -> {
+                // 引用协议写的是登录名；列表里用昵称对照，渲染时换成「引用 @昵称」。
+                val quoteNames = remember(state.messages) {
+                    buildMap {
+                        state.messages.forEach { message ->
+                            val user = message.authorUserName.trim()
+                            if (user.isEmpty()) return@forEach
+                            val label = message.authorName.trim().ifBlank { user }
+                            put(user.lowercase(), label)
+                        }
+                    }
+                }
+                LazyColumn(
                 state = listState,
                 modifier = Modifier
                     .fillMaxSize()
@@ -626,7 +640,9 @@ fun ChatScreen(
                             message = row.message,
                             previous = (timeline.getOrNull(index - 1) as? ChatRow.Msg)?.message,
                             currentUserName = currentUserName,
+                            quoteNameByUser = quoteNames,
                             onOpenUser = onOpenUser,
+                            onAtUser = onAtUser,
                             onOpenImage = { imageViewerUrl = it },
                             onOpenLink = onOpenLink,
                             onPlayMusic = playMusic,
@@ -639,6 +655,7 @@ fun ChatScreen(
                             modifier = Modifier.padding(horizontal = 16.dp),
                         )
                     }
+                }
                 }
             }
         }
@@ -939,7 +956,9 @@ private fun ChatMessageRow(
     message: ChatMessage,
     previous: ChatMessage?,
     currentUserName: String,
+    quoteNameByUser: Map<String, String> = emptyMap(),
     onOpenUser: (String) -> Unit,
+    onAtUser: (String) -> Unit = {},
     onOpenImage: (String) -> Unit = {},
     onOpenLink: (String) -> Unit = {},
     onPlayMusic: (ChatCard) -> Unit = {},
@@ -954,6 +973,14 @@ private fun ChatMessageRow(
     val avatarSize = if (outgoing) 32.dp else 36.dp
     // 个人页要拿登录用户名当路径；服务端对不可读消息不返回作者，就退化成不响应点击。
     val openProfile: () -> Unit = { onOpenUser(message.authorUserName) }
+    // 协议 @ 必须写登录名；长按头像对齐 UniApp atUser。
+    val atUser: () -> Unit = { onAtUser(message.authorUserName) }
+    val canUseAvatar = message.authorUserName.isNotBlank()
+    val avatarModifier = Modifier.combinedClickable(
+        enabled = canUseAvatar,
+        onClick = openProfile,
+        onLongClick = atUser,
+    )
     var rowBounds by remember { mutableStateOf(Rect.Zero) }
 
     Row(
@@ -964,7 +991,14 @@ private fun ChatMessageRow(
             }
             .combinedClickable(
                 onLongClick = {
-                    onLongPress(MessageMenuTarget(message = message, boundsInRoot = rowBounds))
+                    // 整行长按：若正文有图，也带上首张图 URL，胶囊才能出「表情包」。
+                    onLongPress(
+                        MessageMenuTarget(
+                            message = message,
+                            boundsInRoot = rowBounds,
+                            imageUrl = firstChatImageUrl(message.content),
+                        ),
+                    )
                 },
                 onClick = {},
             )
@@ -981,10 +1015,7 @@ private fun ChatMessageRow(
                     url = message.authorAvatarUrl,
                     name = message.authorName,
                     size = avatarSize,
-                    modifier = Modifier.clickable(
-                        enabled = message.authorUserName.isNotBlank(),
-                        onClick = openProfile,
-                    ),
+                    modifier = avatarModifier,
                 )
                 Spacer(Modifier.width(10.dp))
             }
@@ -1009,7 +1040,22 @@ private fun ChatMessageRow(
                     style = MaterialTheme.typography.bodySmall,
                     color = GlasmioTheme.colors.tertiaryContent,
                 )
-                else -> MessageBubble(message, outgoing, onOpenImage, onOpenLink)
+                else -> MessageBubble(
+                    message = message,
+                    outgoing = outgoing,
+                    onOpenImage = onOpenImage,
+                    onOpenLink = onOpenLink,
+                    quoteNameByUser = quoteNameByUser,
+                    onLongPressImage = { url, bounds ->
+                        onLongPress(
+                            MessageMenuTarget(
+                                message = message,
+                                boundsInRoot = bounds,
+                                imageUrl = url,
+                            ),
+                        )
+                    },
+                )
             }
 
             // 小尾巴（tail.text，单行纯文本）
@@ -1040,10 +1086,7 @@ private fun ChatMessageRow(
                 url = message.authorAvatarUrl,
                 name = message.authorName,
                 size = avatarSize,
-                modifier = Modifier.clickable(
-                    enabled = message.authorUserName.isNotBlank(),
-                    onClick = openProfile,
-                ),
+                modifier = avatarModifier,
             )
         }
     }
@@ -1123,6 +1166,8 @@ private fun MessageBubble(
     outgoing: Boolean,
     onOpenImage: (String) -> Unit,
     onOpenLink: (String) -> Unit = {},
+    quoteNameByUser: Map<String, String> = emptyMap(),
+    onLongPressImage: (url: String, boundsInRoot: Rect) -> Unit = { _, _ -> },
 ) {
     val isDark = LocalFishPiDark.current
     val background = when {
@@ -1142,7 +1187,14 @@ private fun MessageBubble(
                 .isBlank()
     }
     if (onlyImages) {
-        ChatRichContent(message.content, foreground, onOpenImage, onOpenLink)
+        ChatRichContent(
+            message.content,
+            foreground,
+            onOpenImage,
+            onOpenLink,
+            onLongPressImage,
+            quoteNameByUser,
+        )
         return
     }
     Box(
@@ -1151,7 +1203,14 @@ private fun MessageBubble(
             .background(background)
             .padding(horizontal = 12.dp, vertical = 8.dp),
     ) {
-        ChatRichContent(message.content, foreground, onOpenImage, onOpenLink)
+        ChatRichContent(
+            message.content,
+            foreground,
+            onOpenImage,
+            onOpenLink,
+            onLongPressImage,
+            quoteNameByUser,
+        )
     }
 }
 
@@ -1186,6 +1245,13 @@ private val MarkdownImage = Regex("""!\[([^\]]*)]\(([^)\s]+)\)""")
 
 /** 零宽字符与 BOM：服务端图片消息里常夹这些东西，判空白时要先剔除。 */
 private val ZeroWidthChars = Regex("""[\s\u200B\u200C\u200D\uFEFF]""")
+
+/** 消息正文里第一张可用图（HTTPS），供长按胶囊「加入表情包」。 */
+private fun firstChatImageUrl(raw: String): String? {
+    val content = EmojiShortcodes.expandImageShortcodes(normalizeRichText(raw))
+    return MarkdownImage.findAll(content).map { absoluteUrl(it.groupValues[2]) }
+        .firstOrNull { it.startsWith("https://", ignoreCase = true) }
+}
 
 /** 图片最大边长：单图对齐评论区表情上限，多图每格略小。 */
 private val SingleImageMax = 120.dp
@@ -1232,6 +1298,8 @@ internal fun ChatRichContent(
     color: Color,
     onOpenImage: (String) -> Unit = {},
     onOpenLink: ((String) -> Unit)? = null,
+    onLongPressImage: (url: String, boundsInRoot: Rect) -> Unit = { _, _ -> },
+    quoteNameByUser: Map<String, String> = emptyMap(),
 ) {
     val textStyle = MaterialTheme.typography.bodyMedium.copy(
         fontSize = 16.sp,
@@ -1244,9 +1312,13 @@ internal fun ChatRichContent(
     }
     // 服务端会在消息里塞裸 HTML（空锚点 <div id="IceNet-…">、<img> 等），
     // 不清洗的话气泡里会直接显示标签源码。
-    val content = remember(raw) {
+    val content = remember(raw, quoteNameByUser) {
         // 先洗 HTML，再把 :trollface: 这类图片短码扩成 ![](cdn)，才能进图片块。
-        EmojiShortcodes.expandImageShortcodes(normalizeRichText(raw))
+        // 引用头 / 正文 @登录名 换成当前列表里能对上的昵称。
+        resolveChatQuoteDisplayNames(
+            EmojiShortcodes.expandImageShortcodes(normalizeRichText(raw)),
+            quoteNameByUser,
+        )
     }
     if (content.isBlank()) {
         Text(text = "［非文本消息］", style = textStyle)
@@ -1262,19 +1334,25 @@ internal fun ChatRichContent(
         blocks.forEach { block ->
             when (block) {
                 is ChatBlock.Textual -> MarkdownText(block.text, color, textStyle, onOpenLink)
-                is ChatBlock.Images -> ChatImageGroup(block.urls, onOpenImage)
+                is ChatBlock.Images -> ChatImageGroup(block.urls, onOpenImage, onLongPressImage)
             }
         }
     }
 }
 
-/** 图片组：单图按自身比例收到 200dp 内，多图排 2 列 96dp 方格。 */
+/** 图片组：单图按自身比例收到上限内，多图排 2 列方格；单击看大图，长按出消息胶囊。 */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun ChatImageGroup(urls: List<String>, onOpenImage: (String) -> Unit) {
+private fun ChatImageGroup(
+    urls: List<String>,
+    onOpenImage: (String) -> Unit,
+    onLongPressImage: (url: String, boundsInRoot: Rect) -> Unit = { _, _ -> },
+) {
     val colors = GlasmioTheme.colors
     if (urls.isEmpty()) return
     if (urls.size == 1) {
         val url = urls.first()
+        var imageBounds by remember(url) { mutableStateOf(Rect.Zero) }
         AsyncImage(
             model = url,
             contentDescription = null,
@@ -1285,7 +1363,11 @@ private fun ChatImageGroup(urls: List<String>, onOpenImage: (String) -> Unit) {
                 .heightIn(max = SingleImageMax)
                 .clip(RoundedCornerShape(14.dp))
                 .background(colors.systemGray5)
-                .clickable { onOpenImage(url) },
+                .onGloballyPositioned { imageBounds = it.boundsInRoot() }
+                .combinedClickable(
+                    onClick = { onOpenImage(url) },
+                    onLongClick = { onLongPressImage(url, imageBounds) },
+                ),
         )
         return
     }
@@ -1293,15 +1375,20 @@ private fun ChatImageGroup(urls: List<String>, onOpenImage: (String) -> Unit) {
         urls.chunked(2).forEach { row ->
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 row.forEach { url ->
+                    var imageBounds by remember(url) { mutableStateOf(Rect.Zero) }
                     AsyncImage(
                         model = url,
                         contentDescription = null,
                         contentScale = ContentScale.Crop,
-                                    modifier = Modifier
+                        modifier = Modifier
                             .size(GridImageSize)
                             .clip(RoundedCornerShape(10.dp))
                             .background(colors.systemGray5)
-                            .clickable { onOpenImage(url) },
+                            .onGloballyPositioned { imageBounds = it.boundsInRoot() }
+                            .combinedClickable(
+                                onClick = { onOpenImage(url) },
+                                onLongClick = { onLongPressImage(url, imageBounds) },
+                            ),
                     )
                 }
                 if (row.size == 1) Spacer(Modifier.size(GridImageSize))

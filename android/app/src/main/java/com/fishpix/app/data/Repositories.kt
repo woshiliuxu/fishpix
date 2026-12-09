@@ -328,6 +328,13 @@ class EmojiRepository(private val api: FishpiApi) {
 
     suspend fun loadGroupEmojis(groupId: String): List<EmojiItem> =
         api.getGroupEmojis(groupId).items
+
+    /** 聊天室图片加入表情包：登记到「全部」分组（缺省自动创建）。 */
+    suspend fun addEmojiByUrl(url: String): EmojiItem = api.addEmojiByUrl(url)
+
+    /** 从分组移出图片表情（全部组会同步其它组）。 */
+    suspend fun removeEmoji(groupId: String, itemId: String) =
+        api.removeGroupEmoji(groupId, itemId)
 }
 
 /** 个人主页：/me + 公开资料(cardBg) + 会员 + 签到 + 勋章。 */

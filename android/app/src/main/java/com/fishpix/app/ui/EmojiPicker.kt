@@ -1,7 +1,13 @@
 package com.fishpix.app.ui
 
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,6 +28,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -40,6 +47,12 @@ import com.fishpix.app.state.EmojiUiState
 import io.github.neoruaa.glasmio.core.GlasmioTheme
 import io.github.neoruaa.glasmio.core.systemGray5
 import io.github.neoruaa.glasmio.glass.GlassSurface
+import io.github.neoruaa.glasmio.icons.SfIcon
+import io.github.neoruaa.glasmio.ui.GlasmioAlertButtonLayout
+import io.github.neoruaa.glasmio.ui.GlasmioAlertButtonRole
+import io.github.neoruaa.glasmio.ui.GlasmioAlertButtonSpec
+import io.github.neoruaa.glasmio.ui.GlasmioAlertDialog
+import kotlinx.coroutines.launch
 
 /**
  * 表情选择器。
@@ -50,8 +63,7 @@ import io.github.neoruaa.glasmio.glass.GlassSurface
  *  - **图片表情**：`GET /me/settings/emoji-groups` 拿分组，再逐组读 `/emojis`，
  *    点一下追加 `![名称](图片地址)`——聊天正文是 Markdown，服务端会渲染成图片。
  *
- * 两个 tab 都在，但**页内不再有分组**：服务端把系统表情拆成好几组、图片表情也有分组，
- * 每组一行标题（「第 1 组」「全部」）纯粹是噪音，占掉一行表情的位置。这里把所有组并成一张网格。
+ * 「图片表情」对齐 UniApp：首格 `+` 从相册添加；长按出垃圾桶确认删除。
  *
  * **内嵌面板，不是弹窗**：和 [ChatActionsPanel] 一样，它坐在输入栏下方，展开时把输入栏顶起来，
  * 和输入法的行为一致。所以没有标题、没有关闭按钮——点输入框就回打字状态。
@@ -65,6 +77,9 @@ fun EmojiPickerPanel(
     onPickImage: (name: String, url: String) -> Unit,
     onLoadGroup: (String) -> Unit,
     onRetry: () -> Unit,
+    onAddFromUri: suspend (Uri) -> String,
+    onDelete: suspend (EmojiItem) -> String,
+    onFlash: (String) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     var tab by remember { mutableStateOf(EmojiTab.System) }
@@ -81,7 +96,7 @@ fun EmojiPickerPanel(
         backdrop = backdrop,
         shape = RoundedCornerShape(22.dp),
     ) {
-        androidx.compose.foundation.layout.Column(modifier = Modifier.fillMaxSize()) {
+        Column(modifier = Modifier.fillMaxSize()) {
             // 只剩这一行：系统表情 / 图片表情。再往下一行就是表情本身。
             EmojiTabRow(selected = tab, onSelected = { tab = it })
             when (tab) {
@@ -96,6 +111,9 @@ fun EmojiPickerPanel(
                     onRetry = onRetry,
                     // 不要再往输入框插 `![](url)`：输入框是纯文本，只会显示那串 Markdown 源码。
                     onPick = { item -> onPickImage(item.name, item.url) },
+                    onAddFromUri = onAddFromUri,
+                    onDelete = onDelete,
+                    onFlash = onFlash,
                     modifier = Modifier.weight(1f),
                 )
             }
@@ -119,6 +137,9 @@ fun EmojiPickerBody(
     onPickImage: (name: String, url: String) -> Unit,
     onLoadGroup: (String) -> Unit,
     onRetry: () -> Unit,
+    onAddFromUri: suspend (Uri) -> String,
+    onDelete: suspend (EmojiItem) -> String,
+    onFlash: (String) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     var tab by rememberSaveable { mutableStateOf(EmojiTab.System) }
@@ -141,6 +162,9 @@ fun EmojiPickerBody(
                     state = state,
                     onRetry = onRetry,
                     onPick = { item -> onPickImage(item.name.ifBlank { "表情" }, item.url) },
+                    onAddFromUri = onAddFromUri,
+                    onDelete = onDelete,
+                    onFlash = onFlash,
                     modifier = Modifier.weight(1f),
                 )
             }
@@ -240,45 +264,187 @@ private fun SystemEmojiGrid(
     }
 }
 
-/** 图片表情：所有分组合并平铺，不列分组、不做「全部」。 */
+/**
+ * 图片表情网格。对齐 UniApp：
+ *  - 首格 `+` 从相册添加；
+ *  - 长按某张出现垃圾桶，点垃圾桶二次确认后删除；
+ *  - 列表最新在前。
+ */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun MyEmojiGrid(
     state: EmojiUiState,
     onRetry: () -> Unit,
     onPick: (EmojiItem) -> Unit,
+    onAddFromUri: suspend (Uri) -> String,
+    onDelete: suspend (EmojiItem) -> String,
+    onFlash: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val items = state.myGroups.flatMap { group -> state.itemsByGroup[group.id].orEmpty() }
+    val colors = GlasmioTheme.colors
+    val scope = rememberCoroutineScope()
+    var pendingDelete by remember { mutableStateOf<EmojiItem?>(null) }
+    var deleteArmedId by remember { mutableStateOf<String?>(null) }
+
+    val items = remember(state.myGroups, state.itemsByGroup) {
+        val allGroup = state.myGroups.firstOrNull { it.type == 1 }
+        val raw = if (allGroup != null) {
+            state.itemsByGroup[allGroup.id].orEmpty()
+        } else {
+            state.myGroups
+                .flatMap { group -> state.itemsByGroup[group.id].orEmpty() }
+                .distinctBy { it.emojiId.ifBlank { it.url.ifBlank { it.id } } }
+        }
+        raw.asReversed()
+    }
     val loading = state.loading || state.loadingGroupId != null
+    val pickLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.PickVisualMedia(),
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        onFlash("正在添加表情…")
+        scope.launch {
+            onFlash(
+                runCatching { onAddFromUri(uri) }
+                    .getOrElse { err -> err.message?.takeIf { it.isNotBlank() } ?: "添加表情失败" },
+            )
+        }
+    }
+
+    pendingDelete?.let { target ->
+        GlasmioAlertDialog(
+            onDismissRequest = { pendingDelete = null },
+            title = "删除表情",
+            message = "确定要删除这个表情吗？",
+            visible = true,
+            buttonLayout = GlasmioAlertButtonLayout.SideBySide,
+            buttons = listOf(
+                GlasmioAlertButtonSpec(
+                    "取消",
+                    {
+                        pendingDelete = null
+                        deleteArmedId = null
+                    },
+                    role = GlasmioAlertButtonRole.Cancel,
+                ),
+                GlasmioAlertButtonSpec(
+                    "删除",
+                    {
+                        val item = target
+                        pendingDelete = null
+                        deleteArmedId = null
+                        onFlash("正在删除…")
+                        scope.launch {
+                            onFlash(
+                                runCatching { onDelete(item) }
+                                    .getOrElse { err ->
+                                        err.message?.takeIf { it.isNotBlank() } ?: "删除失败"
+                                    },
+                            )
+                        }
+                    },
+                    role = GlasmioAlertButtonRole.Destructive,
+                ),
+            ),
+        )
+    }
+
     when {
-        items.isNotEmpty() -> LazyVerticalGrid(
+        // 有图，或正在管（上传/删），或已加载完：始终画网格，空列表也留 `+`。
+        items.isNotEmpty() || state.loaded || state.managing -> LazyVerticalGrid(
             columns = GridCells.Adaptive(minSize = 64.dp),
             modifier = modifier.fillMaxWidth(),
             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            items(items, key = { it.id }) { item ->
-                AsyncImage(
-                    model = item.url,
-                    contentDescription = item.name.ifBlank { null },
-                    contentScale = ContentScale.Fit,
+            item(key = "add") {
+                Box(
                     modifier = Modifier
                         .size(58.dp)
                         .clip(RoundedCornerShape(12.dp))
-                        .clickable { onPick(item) },
-                )
+                        .background(colors.systemGray5.copy(alpha = 0.7f))
+                        .clickable(enabled = !state.managing) {
+                            pickLauncher.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                            )
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    SfIcon(
+                        systemName = "plus.square",
+                        contentDescription = "添加表情",
+                        size = 28.dp,
+                        tint = if (state.managing) colors.tertiaryContent else colors.secondaryContent,
+                    )
+                }
+            }
+            items(items, key = { it.id }) { item ->
+                val armed = deleteArmedId == item.id
+                Box(
+                    modifier = Modifier.size(58.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    AsyncImage(
+                        model = item.url,
+                        contentDescription = item.name.ifBlank { null },
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier
+                            .size(58.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(
+                                if (armed) {
+                                    MaterialTheme.colorScheme.error.copy(alpha = 0.12f)
+                                } else {
+                                    colors.systemGray5.copy(alpha = 0.35f)
+                                },
+                            )
+                            .combinedClickable(
+                                onClick = {
+                                    if (armed) {
+                                        deleteArmedId = null
+                                    } else {
+                                        onPick(item)
+                                    }
+                                },
+                                onLongClick = {
+                                    if (!state.managing) deleteArmedId = item.id
+                                },
+                            ),
+                    )
+                    if (armed) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(2.dp)
+                                .size(22.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(MaterialTheme.colorScheme.error)
+                                .clickable { pendingDelete = item },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            SfIcon(
+                                systemName = "trash",
+                                contentDescription = "删除",
+                                size = 12.dp,
+                                tint = androidx.compose.ui.graphics.Color.White,
+                            )
+                        }
+                    }
+                }
             }
         }
-        loading -> LoadingPanel(message = "正在读取表情…")
+        loading -> LoadingPanel(message = "正在读取表情…", modifier = modifier)
         state.error != null -> ErrorPanel(
             message = state.error.orEmpty(),
             actionText = "重试",
             onAction = onRetry,
+            modifier = modifier,
         )
         else -> EmptyPanel(
             title = "还没有图片表情",
-            description = "在网页端添加图片表情后，这里会同步显示",
+            description = "点上方「图片表情」里的 + 即可添加",
+            modifier = modifier,
         )
     }
 }

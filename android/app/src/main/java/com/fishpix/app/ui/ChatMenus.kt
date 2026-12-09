@@ -55,15 +55,16 @@ import kotlin.math.roundToInt
 
 // ═════════════════════════ P0-2 长按菜单 ═════════════════════════
 
-/** 长按锚点：消息 + 它在窗口坐标系里的外接矩形。 */
+/** 长按锚点：消息 + 它在窗口坐标系里的外接矩形；点在图片上时带上该图 URL。 */
 data class MessageMenuTarget(
     val message: ChatMessage,
     val boundsInRoot: Rect,
+    val imageUrl: String? = null,
 )
 
 /**
  * 贴着气泡的横向操作条（对齐 1.x / 微信）：
- * 复制 / 引用 / @ / 复读；自己的消息再加撤回。
+ * 复制 / 引用 / @ / 复读；图片再加「表情包」；自己的消息再加撤回。
  * 优先摆在消息上方，空间不够就翻到下方；水平居中夹在气泡中线附近。
  */
 @Composable
@@ -77,6 +78,7 @@ fun MessageActionBubble(
     onAtUser: () -> Unit,
     onRepeat: () -> Unit,
     onRevoke: () -> Unit,
+    onAddEmoji: ((String) -> Unit)? = null,
 ) {
     val colors = GlasmioTheme.colors
     val density = LocalDensity.current
@@ -85,6 +87,8 @@ fun MessageActionBubble(
         message.card.kind.isBlank() &&
         message.type != "unavailable"
     val canAt = message.authorUserName.isNotBlank() && !isMine
+    val emojiUrl = target.imageUrl?.takeIf { it.startsWith("https://", ignoreCase = true) }
+    val canAddEmoji = emojiUrl != null && onAddEmoji != null
     var menuSize by remember { mutableStateOf(IntSize.Zero) }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
@@ -131,6 +135,12 @@ fun MessageActionBubble(
             horizontalArrangement = Arrangement.spacedBy(2.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            if (canAddEmoji) {
+                BubbleMenuItem("face.smiling", "表情包") {
+                    onDismiss()
+                    onAddEmoji?.invoke(emojiUrl!!)
+                }
+            }
             BubbleMenuItem("doc.on.doc", "复制") { onDismiss(); onCopy() }
             BubbleMenuItem("arrowshape.turn.up.left", "引用") { onDismiss(); onQuote() }
             if (canAt) {

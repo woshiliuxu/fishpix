@@ -31,8 +31,10 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -52,8 +54,10 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.graphics.isSpecified
 import androidx.compose.ui.text.PlatformTextStyle
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import android.widget.ImageView
@@ -73,6 +77,7 @@ import io.github.neoruaa.glasmio.core.GlasmioTheme
 import io.github.neoruaa.glasmio.core.systemGray5
 import io.github.neoruaa.glasmio.icons.SfIcon
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 import kotlinx.coroutines.delay
@@ -578,6 +583,7 @@ fun PlainTextField(
     onFocus: (() -> Unit)? = null,
     /**
      * 递增时重新要焦点并弹出键盘。发送按钮会抢走焦点，发完要拉回来。
+     * 只认「本次组合生命周期内的递增」；切 tab 回来时旧 token 不会再抢一次焦点。
      */
     refocusToken: Int = 0,
 ) {
@@ -589,6 +595,14 @@ fun PlainTextField(
     )
     val focusRequester = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
+    // String 版 BasicTextField 在外部改文案后再 requestFocus，光标常停在开头；
+    // 用 TextFieldValue 管选区：外部插入（@ / 表情）时把光标放到末尾。
+    var fieldValue by remember {
+        mutableStateOf(TextFieldValue(text = value, selection = TextRange(value.length)))
+    }
+    if (fieldValue.text != value) {
+        fieldValue = TextFieldValue(text = value, selection = TextRange(value.length))
+    }
     if (autoFocus) {
         LaunchedEffect(Unit) {
             // sheet 动画还没落稳就 requestFocus 经常吃不到，稍等一帧再弹。
@@ -597,11 +611,18 @@ fun PlainTextField(
             keyboard?.show()
         }
     }
+    // 记住进入组合时的 token：只有之后又涨了才抢焦点（避免切页回来自动弹键盘）。
+    var lastRefocusToken by remember { mutableIntStateOf(refocusToken) }
+    val currentValue by rememberUpdatedState(value)
     LaunchedEffect(refocusToken) {
+        if (refocusToken == lastRefocusToken) return@LaunchedEffect
+        lastRefocusToken = refocusToken
         if (refocusToken == 0) return@LaunchedEffect
         // 发送钮点完可能先抢焦点 / 重组；多试几次，避免键盘收掉后回不来。
         repeat(4) { attempt ->
             delay(if (attempt == 0) 16L else 48L)
+            val text = currentValue
+            fieldValue = TextFieldValue(text = text, selection = TextRange(text.length))
             runCatching { focusRequester.requestFocus() }
             keyboard?.show()
         }
@@ -611,8 +632,11 @@ fun PlainTextField(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         BasicTextField(
-            value = value,
-            onValueChange = onValueChange,
+            value = fieldValue,
+            onValueChange = {
+                fieldValue = it
+                onValueChange(it.text)
+            },
             enabled = enabled,
             singleLine = singleLine,
             minLines = if (singleLine) 1 else minLines.coerceAtLeast(1),
@@ -631,7 +655,7 @@ fun PlainTextField(
                 Box(
                     contentAlignment = if (singleLine) Alignment.CenterStart else Alignment.TopStart,
                 ) {
-                    if (value.isEmpty()) {
+                    if (fieldValue.text.isEmpty()) {
                         Text(
                             text = placeholder,
                             style = textStyle.copy(color = colors.tertiaryContent),
@@ -651,10 +675,14 @@ fun formatChatTime(timestamp: Long): String {
     return SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(timestamp))
 }
 
-/** 相对时间：刚刚 / N 分钟前 / N 小时前 / 昨天 / N 天前 / MM-dd。 */
+/**
+ * 相对时间：刚刚 / N 分钟前 / N 小时前 / 昨天 / N 天前；
+ * 更早则给日历日期——同年 `MM-dd`，跨年 `yyyy-MM-dd`（几年前的帖不能只露月日）。
+ */
 fun formatRelativeTime(timestamp: Long): String {
     if (timestamp <= 0L) return ""
-    val diff = System.currentTimeMillis() - timestamp
+    val now = System.currentTimeMillis()
+    val diff = now - timestamp
     val minute = 60_000L
     val hour = 60 * minute
     val day = 24 * hour
@@ -664,7 +692,16 @@ fun formatRelativeTime(timestamp: Long): String {
         diff < day -> "${diff / hour} 小时前"
         diff < 2 * day -> "昨天"
         diff < 7 * day -> "${diff / day} 天前"
-        else -> SimpleDateFormat("MM-dd", Locale.getDefault()).format(Date(timestamp))
+        else -> {
+            val locale = Locale.getDefault()
+            val sameYear = Calendar.getInstance(locale).let { cal ->
+                val thisYear = cal.get(Calendar.YEAR)
+                cal.timeInMillis = timestamp
+                cal.get(Calendar.YEAR) == thisYear
+            }
+            val pattern = if (sameYear) "MM-dd" else "yyyy-MM-dd"
+            SimpleDateFormat(pattern, locale).format(Date(timestamp))
+        }
     }
 }
 

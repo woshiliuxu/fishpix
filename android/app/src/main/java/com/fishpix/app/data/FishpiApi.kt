@@ -843,9 +843,62 @@ private fun parseChatCard(messageType: String, json: JSONObject?): ChatCard {
                 name = item.optString("name"),
                 sort = item.optInt("sort"),
                 url = item.optString("url"),
+                groupId = groupId,
             ).takeIf { it.url.isNotBlank() }
         }
         return EmojiItemPage(items, parsePagination(data.optJSONObject("pagination")))
+    }
+
+    /**
+     * POST /api/v3/me/settings/emojis —— 按 HTTPS 地址登记到本人「全部」表情分组。
+     * 对齐网页端 CollectChatEmoji / `Im("", url, …)`：聊天室长按图片「加入表情包」。
+     */
+    suspend fun addEmojiByUrl(
+        url: String,
+        name: String = "",
+        sort: Int = 0,
+        idempotencyKey: String = UUID.randomUUID().toString(),
+    ): EmojiItem {
+        val body = JSONObject()
+            .put("url", url)
+            .put("name", name)
+            .put("sort", sort)
+        val root = execute(
+            Request.Builder()
+                .url("$BASE_URL/me/settings/emojis")
+                .withAuth()
+                .header("Idempotency-Key", idempotencyKey)
+                .post(body.toString().toRequestBody(jsonMediaType))
+                .build()
+        )
+        val data = root.optJSONObject("data") ?: JSONObject()
+        return EmojiItem(
+            id = data.id("id"),
+            emojiId = data.id("emojiId"),
+            name = data.optString("name"),
+            sort = data.optInt("sort"),
+            url = data.optString("url").ifBlank { url },
+            groupId = data.id("groupId"),
+        )
+    }
+
+    /**
+     * DELETE /api/v3/me/settings/emoji-groups/{groupId}/emojis/{itemId}
+     * 从本人分组移出；从「全部」组移出会同步其它组。
+     */
+    suspend fun removeGroupEmoji(
+        groupId: String,
+        itemId: String,
+        idempotencyKey: String = UUID.randomUUID().toString(),
+    ) {
+        execute(
+            Request.Builder()
+                .url("$BASE_URL/me/settings/emoji-groups/$groupId/emojis/$itemId")
+                .withAuth()
+                .header("Idempotency-Key", idempotencyKey)
+                .delete()
+                .build()
+        )
     }
 
     suspend fun sendChatMessage(

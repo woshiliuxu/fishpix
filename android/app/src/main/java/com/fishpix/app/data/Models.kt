@@ -249,6 +249,8 @@ data class EmojiItem(
     val name: String = "",
     val sort: Int = 0,
     val url: String = "",
+    /** 所属分组；删除时要用。从「全部」组删会同步移出其它组。 */
+    val groupId: String = "",
 )
 
 data class EmojiItemPage(

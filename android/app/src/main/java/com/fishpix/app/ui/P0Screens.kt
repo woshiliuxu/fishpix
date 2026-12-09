@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -105,6 +106,9 @@ fun DirectMessageScreen(
     emojiContent: (@Composable (onPick: (String) -> Unit) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
+    // 列表滚动状态提到外层：进会话详情时列表会暂时离开组合，
+    // 若不提升 state，返回时 LazyColumn 会从顶部重开。
+    val conversationListState = rememberLazyListState()
     if (!isLoggedIn || state.requiresLogin) {
         EmptyPanel(
             title = "登录后查看私信",
@@ -137,6 +141,7 @@ fun DirectMessageScreen(
             state = state,
             onlineUserNames = onlineUserNames,
             contentPadding = listContentPadding,
+            listState = conversationListState,
             onRefresh = onRefresh,
             onOpenConversation = onOpenConversation,
             modifier = modifier,
@@ -149,6 +154,7 @@ private fun ConversationList(
     state: ConversationUiState,
     onlineUserNames: Set<String>,
     contentPadding: PaddingValues,
+    listState: LazyListState,
     onRefresh: () -> Unit,
     onOpenConversation: (Conversation) -> Unit,
     modifier: Modifier = Modifier,
@@ -176,6 +182,7 @@ private fun ConversationList(
             )
         }
         else -> LazyColumn(
+            state = listState,
             modifier = modifier.fillMaxSize(),
             contentPadding = contentPadding,
         ) {
