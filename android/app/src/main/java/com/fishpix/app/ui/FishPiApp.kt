@@ -301,11 +301,14 @@ fun FishPiApp(
     val profileCoveringDetail = profileAboveDetail && shellState.viewingUser != null
     val effectiveDetailChrome = detailChrome && !profileCoveringDetail
     // 聊天室正在翻历史时为 true：底部导航收起，只留输入栏。
+    // 再点当前 Tab 滚到底：用户自己下滑让底栏出来后再点即可，不要强制常显。
     var chatHistoryMode by remember { mutableStateOf(false) }
     // 翻历史时累计的未读条数：ChatScreen 上报，玻璃层据此决定「回到底部」圆钮的显隐。
     var chatUnseenCount by remember { mutableIntStateOf(0) }
-    // 圆钮点击信号：+1 后 ChatScreen 接住并真正滚到底。
+    // 圆钮 / 再点聊天室 Tab：+1 后 ChatScreen 接住并真正滚到底。
     var chatScrollToBottom by remember { mutableIntStateOf(0) }
+    // 再点文章 Tab：列表滚回顶部；刷新走 articleViewModel.loadArticles(force=true)。
+    var articleScrollToTop by remember { mutableIntStateOf(0) }
     // 输入栏下方那块内嵌面板（功能菜单 / 表情）。同一时刻只开一个，再点同一个是收起。
     // 不用 Dialog 式弹窗：弹窗在独立窗口里，只能盖住输入栏，没法把它顶起来。
     var composerPanel by remember { mutableStateOf(ComposerPanel.None) }
@@ -790,6 +793,7 @@ fun FishPiApp(
                         onChatHistoryModeChange = { chatHistoryMode = it },
                         onChatUnseenChange = { chatUnseenCount = it },
                         chatScrollToBottomToken = chatScrollToBottom,
+                        articleScrollToTopToken = articleScrollToTop,
                         onLongPressMessage = { target -> messageActionTarget = target },
                         onAtUser = { userName -> chatViewModel.atUser(userName) },
                         onOpenRedPacket = { message ->
@@ -1040,6 +1044,16 @@ fun FishPiApp(
                     chatHistoryMode = chatHistoryMode,
                     chatUnseenCount = chatUnseenCount,
                     onChatScrollToBottom = { chatScrollToBottom++ },
+                    onTabReselect = { tab ->
+                        when (tab) {
+                            AppTab.Chat -> chatScrollToBottom++
+                            AppTab.Articles -> {
+                                articleScrollToTop++
+                                articleViewModel.loadArticles(force = true)
+                            }
+                            else -> Unit
+                        }
+                    },
                     onChatActions = { togglePanel(ComposerPanel.Actions) },
                     onOpenEmoji = { togglePanel(ComposerPanel.Emoji) },
                     composerPanel = composerPanel,
@@ -1515,9 +1529,11 @@ private fun ShellContent(
     breezemoonViewModel: BreezemoonViewModel,
     emojiViewModel: EmojiViewModel,
     emojiState: EmojiUiState,
-    onChatHistoryModeChange: (Boolean) -> Unit,
+    onChatHistoryModeChange: (Boolean) -> Unit = {},
     onChatUnseenChange: (Int) -> Unit,
     chatScrollToBottomToken: Int,
+    /** 再点「文章」Tab：当前分类列表滚回顶部。 */
+    articleScrollToTopToken: Int = 0,
     /** 长按消息 → 主壳弹出贴气泡操作横条。 */
     onLongPressMessage: (MessageMenuTarget) -> Unit = {},
     /** 长按头像 → 输入框插入 @登录名。 */
@@ -1589,6 +1605,7 @@ private fun ShellContent(
                 onRetry = { type -> articleViewModel.loadArticles(type, force = true) },
                 onOpenUser = onOpenUser,
                 onLoadMore = { type -> articleViewModel.loadMore(type) },
+                scrollToTopToken = articleScrollToTopToken,
                 modifier = Modifier.fillMaxSize(),
             )
             AppTab.Notifications -> NotificationsScreen(
@@ -1735,6 +1752,8 @@ private fun ShellGlassOverlay(
     chatHistoryMode: Boolean,
     chatUnseenCount: Int,
     onChatScrollToBottom: () -> Unit,
+    /** 再点当前底部 Tab（Glasmio onReselect）。 */
+    onTabReselect: (AppTab) -> Unit = {},
     onChatActions: () -> Unit,
     onOpenEmoji: () -> Unit,
     /** 输入栏下方那块内嵌面板当前显示什么。 */
@@ -1827,7 +1846,7 @@ private fun ShellGlassOverlay(
         viewingMySection != null || shellState.settingsVisible ||
         shellState.composerVisible || shellState.breezemoonVisible || aboutVisible
     // 子页 / 文章详情 / 通知页是整页，只保留返回栏，不显示底部导航。
-    // 聊天室翻历史时也收起导航，只留输入栏。
+    // 聊天室翻历史时也收起导航，只留输入栏；要再点 Tab 滚到底，先下滑让底栏出来。
     val browsingChatHistory = shellState.tab == AppTab.Chat && chatHistoryMode && !chatState.requiresLogin
     val pmDetailOpen = conversationState.activePeerId != null
     val showNavBar = !subPageOpen && !detailChrome && !browsingChatHistory && !pmDetailOpen &&
@@ -2664,17 +2683,17 @@ private fun ShellGlassOverlay(
                                 onClick = onCommentJump,
                             )
                             DetailCapsuleAction(
-                                icon = "face.smiling",
-                                label = "表态",
-                                contentDescription = "表情表态",
-                                onClick = onOpenReactionPicker,
-                            )
-                            DetailCapsuleAction(
                                 icon = if (interactionState.thanked) "heart.fill" else "heart",
                                 tint = if (interactionState.thanked) FishPiColors.Accent else null,
                                 label = "感谢",
                                 contentDescription = "感谢文章",
                                 onClick = onThankArticleRequest,
+                            )
+                            DetailCapsuleAction(
+                                icon = "face.smiling",
+                                label = "表态",
+                                contentDescription = "表情表态",
+                                onClick = onOpenReactionPicker,
                             )
                         }
                     }
@@ -2698,6 +2717,7 @@ private fun ShellGlassOverlay(
                         items = tabs,
                         selectedKey = shellState.tab,
                         onSelected = { shellViewModel.selectTab(it) },
+                        onReselect = onTabReselect,
                         onExpand = {},
                         compactProgress = compactProgress,
                         compactSize = 48.dp,

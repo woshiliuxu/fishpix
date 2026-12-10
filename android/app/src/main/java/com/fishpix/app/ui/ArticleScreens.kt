@@ -63,6 +63,8 @@ fun ArticleScreen(
     onOpenUser: (String) -> Unit = {},
     /** 列表滚到底自动翻下一页（无感，不打断阅读）。 */
     onLoadMore: (ArticleType) -> Unit = {},
+    /** 再点文章 Tab：当前分类列表滚回顶部（刷新由外层 force load）。 */
+    scrollToTopToken: Int = 0,
     modifier: Modifier = Modifier,
 ) {
     // 详情不再塞进 Articles tab 的 HorizontalPager 里：
@@ -106,6 +108,12 @@ fun ArticleScreen(
             ) {
                 onLoadMore(type)
             }
+        }
+        LaunchedEffect(scrollToTopToken) {
+            if (scrollToTopToken == 0) return@LaunchedEffect
+            if (type != state.type) return@LaunchedEffect
+            if (articles.isEmpty()) return@LaunchedEffect
+            listState.animateScrollToItem(0)
         }
         Box(modifier = Modifier.fillMaxSize()) {
             when {

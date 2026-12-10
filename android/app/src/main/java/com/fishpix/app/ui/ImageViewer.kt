@@ -7,8 +7,11 @@ import android.provider.MediaStore
 import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectTransformGestures
-import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -34,6 +37,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
@@ -186,26 +190,42 @@ private fun ZoomableViewerImage(
     Box(
         modifier = Modifier
             .fillMaxSize()
+            // 点按关闭 / 放大后点按复位。不要用 clickable：会和 Pager 抢拖动手势。
             .pointerInput(url) {
-                detectTransformGestures { _, pan, zoom, _ ->
-                    val next = (scale * zoom).coerceIn(1f, 4f)
-                    scale = next
-                    offset = if (next > 1f) offset + pan else Offset.Zero
-                    onZoomedChange(next > 1.01f)
-                }
+                detectTapGestures(
+                    onTap = {
+                        if (scale <= 1.01f) onTapDismiss()
+                        else {
+                            scale = 1f
+                            offset = Offset.Zero
+                            onZoomedChange(false)
+                        }
+                    },
+                )
             }
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                onClick = {
-                    if (scale <= 1.01f) onTapDismiss()
-                    else {
-                        scale = 1f
-                        offset = Offset.Zero
-                        onZoomedChange(false)
-                    }
-                },
-            ),
+            // 未放大时单指左右滑必须留给 HorizontalPager；
+            // detectTransformGestures 会把单指 pan 也吃掉，看起来就像「有 4/11 但滑不动」。
+            .pointerInput(url) {
+                awaitEachGesture {
+                    awaitFirstDown(requireUnconsumed = false)
+                    do {
+                        val event = awaitPointerEvent()
+                        val pressed = event.changes.count { it.pressed }
+                        val zoomed = scale > 1.01f
+                        // 双指捏合，或已放大后的拖/捏，才消费事件。
+                        if (pressed >= 2 || zoomed) {
+                            val next = (scale * event.calculateZoom()).coerceIn(1f, 4f)
+                            val pan = event.calculatePan()
+                            scale = next
+                            offset = if (next > 1f) offset + pan else Offset.Zero
+                            onZoomedChange(next > 1.01f)
+                            event.changes.forEach { change ->
+                                if (change.positionChanged()) change.consume()
+                            }
+                        }
+                    } while (event.changes.any { it.pressed })
+                }
+            },
         contentAlignment = Alignment.Center,
     ) {
         AsyncImage(

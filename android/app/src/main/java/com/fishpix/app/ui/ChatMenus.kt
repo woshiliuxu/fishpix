@@ -139,18 +139,7 @@ fun MessageActionBubble(
             horizontalArrangement = Arrangement.spacedBy(2.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            if (onReact != null) {
-                BubbleMenuItem("face.smiling", "表态") {
-                    onDismiss()
-                    onReact()
-                }
-            }
-            if (canAddEmoji) {
-                BubbleMenuItem("photo.on.rectangle", "表情包") {
-                    onDismiss()
-                    onAddEmoji?.invoke(emojiUrl!!)
-                }
-            }
+            // 按常用度：复制 / 引用 / @ / 复读 / 表情包，表态放后面；撤回（危险）仍垫底。
             BubbleMenuItem("doc.on.doc", "复制") { onDismiss(); onCopy() }
             BubbleMenuItem("arrowshape.turn.up.left", "引用") { onDismiss(); onQuote() }
             if (canAt) {
@@ -158,6 +147,18 @@ fun MessageActionBubble(
             }
             if (canRepeat) {
                 BubbleMenuItem("arrow.clockwise", "复读") { onDismiss(); onRepeat() }
+            }
+            if (canAddEmoji) {
+                BubbleMenuItem("photo.on.rectangle", "表情包") {
+                    onDismiss()
+                    onAddEmoji?.invoke(emojiUrl!!)
+                }
+            }
+            if (onReact != null) {
+                BubbleMenuItem("face.smiling", "表态") {
+                    onDismiss()
+                    onReact()
+                }
             }
             if (isMine) {
                 BubbleMenuItem(
