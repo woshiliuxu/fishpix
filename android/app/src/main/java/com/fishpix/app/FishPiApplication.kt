@@ -33,10 +33,10 @@ class FishPiApplication : Application(), ImageLoaderFactory {
 
     override fun onCreate() {
         super.onCreate()
-        // 对齐 UniApp getAppClientInfo：`平台/应用名v版本`（网页按第一个 / 切成品牌+版本展示）。
-        // 不要写成 Android/FishPiX/3.0.7 —— 第三段会被网页并进版本串，也不符合 API「品牌/版本」。
+        // 网页按第一个 / 切成「平台 + 后半段」。后半段要「客户端名 + 空格 + 版本号」，不要再塞 v。
+        // 不要写成 Android/FishPiX/3.0.7（多一段会被并进展示串）。
         com.fishpix.app.data.FishpiApi.CLIENT_TAG =
-            "Android/FishPiXv${BuildConfig.VERSION_NAME}"
+            "Android/FishPiX ${BuildConfig.VERSION_NAME}"
     }
 
     private val authClient: OkHttpClient by lazy {

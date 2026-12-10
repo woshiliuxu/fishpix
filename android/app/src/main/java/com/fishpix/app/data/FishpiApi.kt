@@ -208,12 +208,12 @@ class FishpiApi(
          */
         /**
          * 发消息时带给服务端的 client 字段。
-         * 对齐 UniApp：`Android/FishPiXv{versionName}`（品牌/版本，一个斜杠）。
+         * 格式：`Android/FishPiX {versionName}`（一个斜杠；后半段名与版本用空格分开，不带 v）。
          */
         @Volatile
         var CLIENT_TAG: String = "Android/FishPiX"
 
-        /** 识别本客户端发出的消息（忽略版本后缀；兼容旧的 Android/FishPiX/…）。 */
+        /** 识别本客户端发出的消息（忽略版本后缀；兼容旧的 FishPiXv… / FishPiX/…）。 */
         fun isOwnClient(client: String): Boolean =
             client.startsWith("Android/FishPiX", ignoreCase = true)
         const val BROWSER_UA =
@@ -915,7 +915,7 @@ private fun parseChatCard(messageType: String, json: JSONObject?): ChatCard {
     ): String? {
         val body = JSONObject()
             .put("content", content)
-            .put("client", CLIENT_TAG) // 如 Android/FishPiXv3.0.7-dev
+            .put("client", CLIENT_TAG) // 如 Android/FishPiX 3.0.7
         val root = execute(
             Request.Builder()
                 .url("$BASE_URL/chat/messages")
