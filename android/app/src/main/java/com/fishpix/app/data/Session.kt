@@ -607,6 +607,14 @@ class SettingsStore(context: Context) {
             .apply()
     }
 
+    /** 发帖是否加水印；默认开，对齐 UniApp。 */
+    fun loadComposerWatermarkEnabled(): Boolean =
+        prefs.getBoolean(KEY_COMPOSER_WATERMARK, true)
+
+    fun saveComposerWatermarkEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_COMPOSER_WATERMARK, enabled).apply()
+    }
+
     private companion object {
         const val KEY_DRAFT_TITLE = "composer_draft_title"
         const val KEY_DRAFT_CONTENT = "composer_draft_content"
@@ -614,6 +622,7 @@ class SettingsStore(context: Context) {
         const val KEY_TAIL_ENABLED = "chat_tail_enabled"
         const val KEY_TAIL_TEXT = "chat_tail_text"
         const val KEY_CHAT_PHRASES = "chat_phrase_suggestions"
+        const val KEY_COMPOSER_WATERMARK = "composer_watermark_enabled"
         val DefaultChatPhrases = listOf("鸽 行行好吧")
     }
 }

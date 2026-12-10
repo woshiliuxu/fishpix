@@ -110,8 +110,6 @@ import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-private const val OWN_CLIENT_TAG = com.fishpix.app.data.FishpiApi.CLIENT_TAG
-
 /**
  * 判断一条消息是不是自己发的。
  *
@@ -125,7 +123,8 @@ private fun isOwnMessage(message: ChatMessage, currentUserName: String): Boolean
     ) {
         return true
     }
-    return message.authorUserName.isBlank() && message.client == OWN_CLIENT_TAG
+    return message.authorUserName.isBlank() &&
+        com.fishpix.app.data.FishpiApi.isOwnClient(message.client)
 }
 
 /** 同一个人 3 分钟内的连续纯文本消息：不重复头像和昵称，块间距也收紧。 */
@@ -284,8 +283,8 @@ fun ChatScreen(
     var unseenCount by remember { mutableStateOf(0) }
     var seenMessageId by remember { mutableStateOf<String?>(null) }
     var lastMessageId by remember { mutableStateOf<String?>(null) }
-    // 点开的大图；非空时整页盖一层查看器。
-    var imageViewerUrl by remember { mutableStateOf<String?>(null) }
+    // 点开的大图；非空时整页盖一层查看器（可多图左右滑）。
+    var imageViewer by remember { mutableStateOf<ImageViewerRequest?>(null) }
     // 正在播放的音乐卡片：右侧挂一张旋转的圆盘，点它停止。
     var nowPlaying by remember { mutableStateOf<NowPlaying?>(null) }
     val mediaPlayer = remember { android.media.MediaPlayer() }
@@ -643,7 +642,9 @@ fun ChatScreen(
                             quoteNameByUser = quoteNames,
                             onOpenUser = onOpenUser,
                             onAtUser = onAtUser,
-                            onOpenImage = { imageViewerUrl = it },
+                            onOpenImage = { urls, index ->
+                                imageViewer = ImageViewerRequest(urls, index)
+                            },
                             onOpenLink = onOpenLink,
                             onPlayMusic = playMusic,
                             onLongPress = onLongPressMessage,
@@ -677,8 +678,8 @@ fun ChatScreen(
             listState.animateScrollToItem(currentBottomIndex, BOTTOM_OFFSET)
             listState.requestScrollToItem(currentBottomIndex, BOTTOM_OFFSET)
         }
-        imageViewerUrl?.let { url ->
-            FishPiImageViewer(url = url, onDismiss = { imageViewerUrl = null })
+        imageViewer?.let { request ->
+            FishPiImageViewer(request = request, onDismiss = { imageViewer = null })
         }
         nowPlaying?.let { track ->
             // 悬浮 CD：默认贴在右侧中间，可以手指拖到任意位置，点盘面或右上角的叉都停。
@@ -959,7 +960,7 @@ private fun ChatMessageRow(
     quoteNameByUser: Map<String, String> = emptyMap(),
     onOpenUser: (String) -> Unit,
     onAtUser: (String) -> Unit = {},
-    onOpenImage: (String) -> Unit = {},
+    onOpenImage: (List<String>, Int) -> Unit = { _, _ -> },
     onOpenLink: (String) -> Unit = {},
     onPlayMusic: (ChatCard) -> Unit = {},
     /** 长按整行弹消息菜单；撤回只对自己的消息开放（在菜单里判断）。 */
@@ -968,7 +969,8 @@ private fun ChatMessageRow(
     onOpenRedPacket: (ChatMessage) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
-    val outgoing = isOwnMessage(message, currentUserName)
+    val own = isOwnMessage(message, currentUserName)
+    val outgoing = own
     val grouped = !outgoing && isContinuation(previous, message)
     val avatarSize = if (outgoing) 32.dp else 36.dp
     // 个人页要拿登录用户名当路径；服务端对不可读消息不返回作者，就退化成不响应点击。
@@ -1040,22 +1042,24 @@ private fun ChatMessageRow(
                     style = MaterialTheme.typography.bodySmall,
                     color = GlasmioTheme.colors.tertiaryContent,
                 )
-                else -> MessageBubble(
-                    message = message,
-                    outgoing = outgoing,
-                    onOpenImage = onOpenImage,
-                    onOpenLink = onOpenLink,
-                    quoteNameByUser = quoteNameByUser,
-                    onLongPressImage = { url, bounds ->
-                        onLongPress(
-                            MessageMenuTarget(
-                                message = message,
-                                boundsInRoot = bounds,
-                                imageUrl = url,
-                            ),
-                        )
-                    },
-                )
+                else -> {
+                    MessageBubble(
+                        message = message,
+                        outgoing = outgoing,
+                        onOpenImage = onOpenImage,
+                        onOpenLink = onOpenLink,
+                        quoteNameByUser = quoteNameByUser,
+                        onLongPressImage = { url, bounds ->
+                            onLongPress(
+                                MessageMenuTarget(
+                                    message = message,
+                                    boundsInRoot = bounds,
+                                    imageUrl = url,
+                                ),
+                            )
+                        },
+                    )
+                }
             }
 
             // 小尾巴（tail.text，单行纯文本）
@@ -1069,13 +1073,14 @@ private fun ChatMessageRow(
                 )
             }
 
-            // 表态（reactions.summary，仅数量大于零的表情）
-            if (message.reactions.summary.isNotEmpty()) {
+            // 表态汇总：每种表情一条（多人可叠加）；单人只能占其中一种。
+            val reactionChips = message.reactions.summary.filter { it.count > 0 }
+            if (reactionChips.isNotEmpty()) {
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(5.dp),
                     modifier = Modifier.padding(top = 4.dp),
                 ) {
-                    message.reactions.summary.take(4).forEach { ReactionChip(it) }
+                    reactionChips.take(8).forEach { ReactionChip(it) }
                 }
             }
         }
@@ -1164,7 +1169,7 @@ private fun MessageHeader(
 private fun MessageBubble(
     message: ChatMessage,
     outgoing: Boolean,
-    onOpenImage: (String) -> Unit,
+    onOpenImage: (List<String>, Int) -> Unit,
     onOpenLink: (String) -> Unit = {},
     quoteNameByUser: Map<String, String> = emptyMap(),
     onLongPressImage: (url: String, boundsInRoot: Rect) -> Unit = { _, _ -> },
@@ -1296,7 +1301,7 @@ private fun splitChatBlocks(content: String): List<ChatBlock> {
 internal fun ChatRichContent(
     raw: String,
     color: Color,
-    onOpenImage: (String) -> Unit = {},
+    onOpenImage: (List<String>, Int) -> Unit = { _, _ -> },
     onOpenLink: ((String) -> Unit)? = null,
     onLongPressImage: (url: String, boundsInRoot: Rect) -> Unit = { _, _ -> },
     quoteNameByUser: Map<String, String> = emptyMap(),
@@ -1325,6 +1330,10 @@ internal fun ChatRichContent(
         return
     }
     val blocks = remember(content) { splitChatBlocks(content) }
+    // 整条消息里的图合成一组，预览时可左右滑（对齐 UniApp previewImage urls）。
+    val gallery = remember(blocks) {
+        blocks.filterIsInstance<ChatBlock.Images>().flatMap { it.urls }
+    }
     if (blocks.size == 1 && blocks.first() is ChatBlock.Textual) {
         MarkdownText((blocks.first() as ChatBlock.Textual).text, color, textStyle, onOpenLink)
         return
@@ -1334,7 +1343,12 @@ internal fun ChatRichContent(
         blocks.forEach { block ->
             when (block) {
                 is ChatBlock.Textual -> MarkdownText(block.text, color, textStyle, onOpenLink)
-                is ChatBlock.Images -> ChatImageGroup(block.urls, onOpenImage, onLongPressImage)
+                is ChatBlock.Images -> ChatImageGroup(
+                    urls = block.urls,
+                    gallery = gallery,
+                    onOpenImage = onOpenImage,
+                    onLongPressImage = onLongPressImage,
+                )
             }
         }
     }
@@ -1345,11 +1359,17 @@ internal fun ChatRichContent(
 @Composable
 private fun ChatImageGroup(
     urls: List<String>,
-    onOpenImage: (String) -> Unit,
+    gallery: List<String>,
+    onOpenImage: (List<String>, Int) -> Unit,
     onLongPressImage: (url: String, boundsInRoot: Rect) -> Unit = { _, _ -> },
 ) {
     val colors = GlasmioTheme.colors
     if (urls.isEmpty()) return
+    val open: (String) -> Unit = { url ->
+        val list = gallery.ifEmpty { urls }
+        val index = list.indexOf(url).let { if (it >= 0) it else 0 }
+        onOpenImage(list, index)
+    }
     if (urls.size == 1) {
         val url = urls.first()
         var imageBounds by remember(url) { mutableStateOf(Rect.Zero) }
@@ -1365,7 +1385,7 @@ private fun ChatImageGroup(
                 .background(colors.systemGray5)
                 .onGloballyPositioned { imageBounds = it.boundsInRoot() }
                 .combinedClickable(
-                    onClick = { onOpenImage(url) },
+                    onClick = { open(url) },
                     onLongClick = { onLongPressImage(url, imageBounds) },
                 ),
         )
@@ -1386,7 +1406,7 @@ private fun ChatImageGroup(
                             .background(colors.systemGray5)
                             .onGloballyPositioned { imageBounds = it.boundsInRoot() }
                             .combinedClickable(
-                                onClick = { onOpenImage(url) },
+                                onClick = { open(url) },
                                 onLongClick = { onLongPressImage(url, imageBounds) },
                             ),
                     )

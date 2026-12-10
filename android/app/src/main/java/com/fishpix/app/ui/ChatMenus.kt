@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -38,6 +39,8 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.PlatformTextStyle
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
@@ -64,7 +67,7 @@ data class MessageMenuTarget(
 
 /**
  * 贴着气泡的横向操作条（对齐 1.x / 微信）：
- * 复制 / 引用 / @ / 复读；图片再加「表情包」；自己的消息再加撤回。
+ * 表态 / 复制 / 引用 / @ / 复读；图片再加「表情包」；自己的消息再加撤回。
  * 优先摆在消息上方，空间不够就翻到下方；水平居中夹在气泡中线附近。
  */
 @Composable
@@ -78,6 +81,7 @@ fun MessageActionBubble(
     onAtUser: () -> Unit,
     onRepeat: () -> Unit,
     onRevoke: () -> Unit,
+    onReact: (() -> Unit)? = null,
     onAddEmoji: ((String) -> Unit)? = null,
 ) {
     val colors = GlasmioTheme.colors
@@ -135,8 +139,14 @@ fun MessageActionBubble(
             horizontalArrangement = Arrangement.spacedBy(2.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            if (onReact != null) {
+                BubbleMenuItem("face.smiling", "表态") {
+                    onDismiss()
+                    onReact()
+                }
+            }
             if (canAddEmoji) {
-                BubbleMenuItem("face.smiling", "表情包") {
+                BubbleMenuItem("photo.on.rectangle", "表情包") {
                     onDismiss()
                     onAddEmoji?.invoke(emojiUrl!!)
                 }
@@ -839,11 +849,18 @@ private fun RedPacketClaimRow(
                     Text(
                         text = "手气王",
                         fontSize = 10.sp,
+                        lineHeight = 10.sp,
                         color = FishPiColors.AccentInk,
+                        style = LocalTextStyle.current.merge(
+                            TextStyle(
+                                platformStyle = PlatformTextStyle(includeFontPadding = false),
+                            ),
+                        ),
                         modifier = Modifier
                             .clip(RoundedCornerShape(8.dp))
                             .background(FishPiColors.Accent.copy(alpha = 0.22f))
-                            .padding(horizontal = 6.dp, vertical = 1.dp),
+                            // 对齐 UniApp lucky-icon（约 2×5dp）与 TagChip：上下对称、别贴死字。
+                            .padding(horizontal = 6.dp, vertical = 3.dp),
                     )
                 }
             }

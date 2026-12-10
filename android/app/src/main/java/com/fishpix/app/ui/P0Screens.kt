@@ -334,7 +334,7 @@ private fun ConversationDetail(
     var input by remember(state.activePeerId) { mutableStateOf("") }
     var refocusToken by androidx.compose.runtime.mutableIntStateOf(0)
     var panel by remember(state.activePeerId) { mutableStateOf(PmPanel.None) }
-    var imageViewerUrl by remember { mutableStateOf<String?>(null) }
+    var imageViewer by remember { mutableStateOf<ImageViewerRequest?>(null) }
     val keyboard = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
     val density = LocalDensity.current
@@ -418,7 +418,9 @@ private fun ConversationDetail(
                         peerAvatarUrl = state.activePeerAvatarUrl,
                         peerName = state.activePeerName,
                         myAvatarUrl = state.myAvatarUrl,
-                        onOpenImage = { imageViewerUrl = it },
+                        onOpenImage = { urls, index ->
+                            imageViewer = ImageViewerRequest(urls, index)
+                        },
                         onOpenLink = onOpenLink,
                         onOpenUser = {
                             if (!message.fromMe && state.activePeerUserName.isNotBlank()) {
@@ -585,8 +587,8 @@ private fun ConversationDetail(
     }
 
     // 大图查看：Dialog 盖过顶栏玻璃，和聊天室同一套。
-    imageViewerUrl?.let { url ->
-        FishPiImageViewer(url = url, onDismiss = { imageViewerUrl = null })
+    imageViewer?.let { request ->
+        FishPiImageViewer(request = request, onDismiss = { imageViewer = null })
     }
 }
 
@@ -618,7 +620,7 @@ private fun PrivateBubble(
     peerAvatarUrl: String,
     peerName: String,
     myAvatarUrl: String,
-    onOpenImage: (String) -> Unit,
+    onOpenImage: (List<String>, Int) -> Unit,
     onOpenLink: (String) -> Unit = {},
     onOpenUser: () -> Unit,
 ) {
@@ -1024,6 +1026,17 @@ fun ArticleComposerScreen(
                     checked = state.commentable,
                     onCheckedChange = { checked -> onUpdate { s -> s.copy(commentable = checked) } },
                 )
+                if (!state.editing) {
+                    ComposerDivider()
+                    ComposerSwitchRow(
+                        title = "水印",
+                        subtitle = "文末附带「本文发自 FishPiX APP」；关掉就不加",
+                        checked = state.appendWatermark,
+                        onCheckedChange = { checked ->
+                            onUpdate { s -> s.copy(appendWatermark = checked) }
+                        },
+                    )
+                }
             }
         }
         item {
@@ -1658,6 +1671,7 @@ fun RegisterScreen(
  * 关于页：Logo、版本、检查更新、致谢 Glasmio、免责说明。
  *
  * 启动时的自动检查在 FishPiApp 里触发；弹窗也由主壳画。
+ * 反馈优先应用内私信维护者，GitHub Issues 作备选。
  */
 @Composable
 fun AboutScreen(
@@ -1667,6 +1681,8 @@ fun AboutScreen(
     onCheckUpdate: () -> Unit,
     contentPadding: PaddingValues,
     onOpenUrl: (String) -> Unit,
+    /** 应用内私信反馈：参数是摸鱼派用户名（mada888 / otis1026）。 */
+    onOpenFeedbackDm: (String) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val colors = GlasmioTheme.colors
@@ -1729,9 +1745,28 @@ fun AboutScreen(
                     leading = { SheetMenuIcon("link") },
                     onClick = { onOpenUrl("https://github.com/woshiliuxu/fishpix") },
                 )
+            }
+        }
+        item {
+            Spacer(Modifier.height(18.dp))
+            GlasmioSectionTitle("反馈")
+            GlasmioGroupedList(modifier = Modifier.padding(horizontal = 16.dp)) {
                 GlasmioListRow(
-                    title = "问题反馈",
-                    subtitle = "GitHub Issues",
+                    title = "私信 mada888",
+                    subtitle = "应用内直接发私信（需登录）",
+                    leading = { SheetMenuIcon("paperplane") },
+                    showTopSeparator = false,
+                    onClick = { onOpenFeedbackDm("mada888") },
+                )
+                GlasmioListRow(
+                    title = "私信 otis1026",
+                    subtitle = "应用内直接发私信（需登录）",
+                    leading = { SheetMenuIcon("paperplane") },
+                    onClick = { onOpenFeedbackDm("otis1026") },
+                )
+                GlasmioListRow(
+                    title = "GitHub Issues",
+                    subtitle = "提交问题或功能建议",
                     leading = { SheetMenuIcon("exclamationmark.bubble") },
                     onClick = { onOpenUrl("https://github.com/woshiliuxu/fishpix/issues") },
                 )

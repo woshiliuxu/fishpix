@@ -89,7 +89,10 @@ internal fun ArticleDetailScreen(
     modifier: Modifier = Modifier,
 ) {
     val listState = rememberLazyListState()
-    var imageViewerUrl by remember { mutableStateOf<String?>(null) }
+    var imageViewer by remember { mutableStateOf<ImageViewerRequest?>(null) }
+    val openImages: (List<String>, Int) -> Unit = { urls, index ->
+        imageViewer = ImageViewerRequest(urls, index)
+    }
     // 悬浮胶囊「评论」→ 滚到评论区标题（header / 正文 / 互动条之后）。
     LaunchedEffect(commentsJumpTick) {
         if (commentsJumpTick == 0) return@LaunchedEffect
@@ -165,7 +168,7 @@ internal fun ArticleDetailScreen(
                         detail = detail,
                         rewarding = state.rewarding,
                         onRewardRequest = onRewardRequest,
-                        onOpenImage = { imageViewerUrl = it },
+                        onOpenImage = openImages,
                         onOpenLink = onOpenLink,
                     )
                 }
@@ -193,7 +196,7 @@ internal fun ArticleDetailScreen(
                             onThank = onThankComment,
                             onVote = onVoteComment,
                             onReaction = onCommentReaction,
-                            onOpenImage = { imageViewerUrl = it },
+                            onOpenImage = openImages,
                             onOpenLink = onOpenLink,
                         )
                     }
@@ -213,7 +216,7 @@ internal fun ArticleDetailScreen(
                         onThank = onThankComment,
                         onVote = onVoteComment,
                         onReaction = onCommentReaction,
-                        onOpenImage = { imageViewerUrl = it },
+                        onOpenImage = openImages,
                         onOpenLink = onOpenLink,
                     )
                 }
@@ -237,8 +240,8 @@ internal fun ArticleDetailScreen(
             }
         }
     }
-    imageViewerUrl?.let { url ->
-        FishPiImageViewer(url = url, onDismiss = { imageViewerUrl = null })
+    imageViewer?.let { request ->
+        FishPiImageViewer(request = request, onDismiss = { imageViewer = null })
     }
     }
 }
@@ -355,7 +358,7 @@ private fun ArticleDetailBody(
     detail: ArticleDetail,
     rewarding: Boolean,
     onRewardRequest: () -> Unit,
-    onOpenImage: (String) -> Unit = {},
+    onOpenImage: (List<String>, Int) -> Unit = { _, _ -> },
     onOpenLink: (String) -> Unit = {},
 ) {
     val colors = GlasmioTheme.colors
@@ -410,7 +413,7 @@ private fun ArticleDetailBody(
                     headingScale = 1.28f,
                     showImages = true,
                     imageMaxHeight = 520.dp,
-                    onImageClick = onOpenImage,
+                    onImageClick = { url -> openMarkdownImages(markdown, url, onOpenImage) },
                     onOpenLink = onOpenLink,
                 )
             }
@@ -444,7 +447,7 @@ private fun ArticleRewardSection(
     bodyStyle: androidx.compose.ui.text.TextStyle,
     rewarding: Boolean,
     onRewardRequest: () -> Unit,
-    onOpenImage: (String) -> Unit = {},
+    onOpenImage: (List<String>, Int) -> Unit = { _, _ -> },
     onOpenLink: (String) -> Unit = {},
 ) {
     val colors = GlasmioTheme.colors
@@ -469,7 +472,7 @@ private fun ArticleRewardSection(
                 headingScale = 1.15f,
                 showImages = true,
                 imageMaxHeight = 420.dp,
-                onImageClick = onOpenImage,
+                onImageClick = { url -> openMarkdownImages(reward, url, onOpenImage) },
                 onOpenLink = onOpenLink,
             )
             Spacer(Modifier.height(10.dp))
@@ -728,7 +731,7 @@ private fun CommentThreadBlock(
     onThank: (Comment) -> Unit,
     onVote: (Comment) -> Unit,
     onReaction: (Comment, String) -> Unit,
-    onOpenImage: (String) -> Unit = {},
+    onOpenImage: (List<String>, Int) -> Unit = { _, _ -> },
     onOpenLink: (String) -> Unit = {},
 ) {
     var expanded by remember(thread.root.id) { mutableStateOf(false) }
@@ -817,7 +820,7 @@ private fun CommentItem(
     onReaction: (Comment, String) -> Unit,
     isReply: Boolean = false,
     replyToName: String? = null,
-    onOpenImage: (String) -> Unit = {},
+    onOpenImage: (List<String>, Int) -> Unit = { _, _ -> },
     onOpenLink: (String) -> Unit = {},
 ) {
     val colors = GlasmioTheme.colors
@@ -913,7 +916,7 @@ private fun CommentItem(
             imageMinSize = 32.dp,
             imageMaxWidth = 120.dp,
             imageMaxHeight = 120.dp,
-            onImageClick = onOpenImage,
+            onImageClick = { url -> openMarkdownImages(markdown, url, onOpenImage) },
             onOpenLink = onOpenLink,
         )
         if (comment.reactions.summary.isNotEmpty()) {
@@ -1063,4 +1066,17 @@ private fun CommentsFooter(
         }
         Spacer(Modifier.height(8.dp))
     }
+}
+
+/** 点正文/评论里的一张图时，带上同段 Markdown 全部图片，预览可左右滑。 */
+private fun openMarkdownImages(
+    markdown: String,
+    clickedUrl: String,
+    onOpenImage: (List<String>, Int) -> Unit,
+) {
+    val abs = absoluteUrl(clickedUrl)
+    val gallery = markdownImageUrls(markdown)
+    val urls = gallery.ifEmpty { listOf(abs) }
+    val index = urls.indexOf(abs).let { if (it >= 0) it else 0 }
+    onOpenImage(urls, index)
 }

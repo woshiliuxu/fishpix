@@ -350,6 +350,25 @@ class ArticleViewModel(private val repository: ArticleRepository) : ViewModel() 
             )
         }
         viewModelScope.launch {
+            // 冷启动先出磁盘缓存，再联网刷新（对齐聊天室 / 通知）。
+            runCatching { repository.loadArticles(page = 1, type = type.key, cacheOnly = true) }
+                .getOrNull()
+                ?.takeIf { it.articles.isNotEmpty() }
+                ?.let { cached ->
+                    _state.update { state ->
+                        if (state.articlesByType[type].isNullOrEmpty()) {
+                            state.copy(
+                                articlesByType = state.articlesByType + (type to cached.articles),
+                                pageByType = state.pageByType + (type to (cached.pagination?.page ?: 1)),
+                                hasMoreByType = state.hasMoreByType + (
+                                    type to (cached.pagination?.let { p -> p.page < p.pageCount } ?: false)
+                                    ),
+                            )
+                        } else {
+                            state
+                        }
+                    }
+                }
             try {
                 val page = repository.loadArticles(page = 1, type = type.key)
                 _state.update {
@@ -365,9 +384,12 @@ class ArticleViewModel(private val repository: ArticleRepository) : ViewModel() 
                 }
             } catch (error: Exception) {
                 _state.update {
+                    // 有缓存就不整页报错，只保留后台失败（断网仍能看上次列表）。
+                    val keepCache = it.articlesByType[type].orEmpty().isNotEmpty()
                     it.copy(
                         loadingTypes = it.loadingTypes - type,
-                        errorByType = it.errorByType + (type to readableError(error)),
+                        errorByType = if (keepCache) it.errorByType - type
+                        else it.errorByType + (type to readableError(error)),
                     )
                 }
             }
@@ -451,6 +473,20 @@ class ArticleViewModel(private val repository: ArticleRepository) : ViewModel() 
             )
         }
         viewModelScope.launch {
+            // 有磁盘缓存就先打开详情，再静默换新正文。
+            val cached = runCatching { repository.loadArticleDetail(id, cacheOnly = true) }.getOrNull()
+            if (cached != null) {
+                _state.update {
+                    if (it.openingArticleId != id && it.selectedArticleId != id) it
+                    else it.copy(
+                        openingArticleId = null,
+                        loadingDetail = false,
+                        detailError = null,
+                        detail = cached,
+                        selectedArticleId = id,
+                    )
+                }
+            }
             try {
                 val detail = repository.loadArticleDetail(id)
                 // 正文拿齐了才把详情页推上来。以前的顺序是「先开页、再转圈、再长出整篇文章」，
@@ -474,16 +510,14 @@ class ArticleViewModel(private val repository: ArticleRepository) : ViewModel() 
                 // 合集帖等正文常是裸 URL；网页端有真实标题，API 没有——后台补标题再改写正文。
                 enrichLinkedArticleTitles(id, detail)
             } catch (error: Exception) {
-                // 失败也得进去，否则用户点了没反应、也看不到失败原因。
+                // 失败也得进去：无缓存时露出错误；有缓存则保留正文（弱网二次打开仍可读）。
                 _state.update {
                     if (it.openingArticleId != id && it.selectedArticleId != id) it
                     else it.copy(
                         openingArticleId = null,
                         loadingDetail = false,
-                        detailError = readableError(error),
                         selectedArticleId = id,
-                        // 内链失败时清掉旧正文，露出错误态。
-                        detail = null,
+                        detailError = if (it.detail != null) null else readableError(error),
                     )
                 }
             }
@@ -1011,9 +1045,16 @@ class ChatViewModel(
     /**
      * 引用一条消息：沿用 1.x 的文本格式（网页端兼容），
      * 输入栏上方只显示摘要，发送时才拼完整引用块。
+     * 对齐 UniApp：选完引用立刻聚焦输入框并弹键盘。
      */
     fun quoteMessage(message: ChatMessage) {
-        _state.update { it.copy(quotedMessage = message, quotedTopic = null) }
+        _state.update {
+            it.copy(
+                quotedMessage = message,
+                quotedTopic = null,
+                inputFocusToken = it.inputFocusToken + 1,
+            )
+        }
     }
 
     /** 长按头像或菜单「@」：把 `@登录名` 插进输入框，并聚焦弹键盘（对齐 UniApp atUser）。 */
@@ -1075,6 +1116,43 @@ class ChatViewModel(
         val content = message.content.trim()
         if (content.isBlank() || message.card.kind.isNotBlank() || message.type == "unavailable") return
         send(content, UUID.randomUUID().toString())
+    }
+
+    /**
+     * 聊天室消息表态。同账号对同一条只保留一个表情；再点同一个即取消。
+     * 先乐观更新，成功后用服务端 summary 覆盖；失败回滚。
+     */
+    fun toggleMessageReaction(messageId: String, value: String) {
+        if (_state.value.requiresLogin) {
+            _state.update { it.copy(error = "请先登录") }
+            return
+        }
+        val message = _state.value.messages.firstOrNull { it.id == messageId } ?: return
+        val current = message.reactions
+        val turningOn = current.currentUserReaction != value
+        val optimistic = optimisticReaction(current, value, turningOn)
+        updateMessageLocal(messageId) { it.copy(reactions = optimistic) }
+        viewModelScope.launch {
+            try {
+                val server = repository.setMessageReaction(
+                    messageId,
+                    value,
+                    UUID.randomUUID().toString(),
+                )
+                updateMessageLocal(messageId) { it.copy(reactions = server) }
+            } catch (error: Exception) {
+                updateMessageLocal(messageId) { it.copy(reactions = current) }
+                _state.update { it.copy(error = readableError(error)) }
+            }
+        }
+    }
+
+    private fun updateMessageLocal(messageId: String, transform: (ChatMessage) -> ChatMessage) {
+        _state.update { state ->
+            state.copy(
+                messages = state.messages.map { if (it.id == messageId) transform(it) else it },
+            )
+        }
     }
 
     /** 撤回自己的消息（DELETE /chat/messages/{id}）；成功立刻本地删除，WS 再推一次也幂等。 */
@@ -1940,6 +2018,15 @@ class ProfileViewModel(
         if (_state.value.requiresLogin) return
         _state.update { it.copy(loading = true, error = null) }
         viewModelScope.launch {
+            // 先画上次 /me，避免「我的」页冷启动空白。
+            runCatching { repository.loadMe(cacheOnly = true) }
+                .getOrNull()
+                ?.let { cached ->
+                    if (_state.value.requiresLogin) return@launch
+                    if (_state.value.profile == null) {
+                        _state.update { it.copy(profile = cached, loading = false) }
+                    }
+                }
             // 五个接口互相独立：主资料失败才算失败，其余降级为默认值，不让整页空白。
             val me = runCatching { repository.loadMe() }
             if (_state.value.requiresLogin) return@launch
@@ -1956,18 +2043,24 @@ class ProfileViewModel(
             }
             merged?.userAvatarUrl?.takeIf { it.isNotBlank() }?.let { session.updateActiveAvatar(it) }
             _state.update {
+                val keepProfile = merged ?: it.profile
                 it.copy(
                     loading = false,
-                    profile = merged,
+                    profile = keepProfile,
                     checkin = runCatching { repository.loadCheckin() }
-                        .getOrDefault(CheckinStatus()),
+                        .getOrDefault(it.checkin),
                     medals = runCatching { repository.loadMedals() }
-                        .getOrNull()?.medals.orEmpty(),
-                    error = me.exceptionOrNull()?.let { throwable ->
-                        readableError(
-                            if (throwable is Exception) throwable
-                            else Exception(throwable.message, throwable)
-                        )
+                        .getOrNull()?.medals
+                        ?: it.medals,
+                    error = if (keepProfile != null) {
+                        null
+                    } else {
+                        me.exceptionOrNull()?.let { throwable ->
+                            readableError(
+                                if (throwable is Exception) throwable
+                                else Exception(throwable.message, throwable)
+                            )
+                        }
                     },
                 )
             }
@@ -2976,22 +3069,33 @@ internal fun optimisticReaction(current: ReactionState, value: String, turningOn
     if (!turningOn) {
         return ReactionState(
             currentUserReaction = "",
-            summary = current.summary.map {
-                if (it.value == value) it.copy(count = (it.count - 1).coerceAtLeast(0), selected = false) else it
+            summary = current.summary.mapNotNull { item ->
+                if (item.value != value) return@mapNotNull item
+                val count = (item.count - 1).coerceAtLeast(0)
+                if (count == 0) null else item.copy(count = count, selected = false)
             },
             unavailable = current.unavailable,
         )
     }
     val existed = current.summary.any { it.value == value }
+    val mapped = current.summary.mapNotNull { item ->
+        when {
+            item.value == value ->
+                item.copy(count = item.count + if (item.selected) 0 else 1, selected = true)
+            item.selected -> {
+                val count = (item.count - 1).coerceAtLeast(0)
+                if (count == 0) null else item.copy(count = count, selected = false)
+            }
+            else -> item.copy(selected = false)
+        }
+    }
     return ReactionState(
         currentUserReaction = value,
-        summary = current.summary.map {
-            if (it.value == value) {
-                it.copy(count = it.count + if (it.selected) 0 else 1, selected = true)
-            } else {
-                it.copy(count = it.count + if (it.selected) -1 else 0, selected = false)
-            }
-        } + if (!existed) listOf(ReactionItem(value = value, emoji = value, count = 1, selected = true)) else emptyList(),
+        summary = mapped + if (!existed) {
+            listOf(ReactionItem(value = value, emoji = value, count = 1, selected = true))
+        } else {
+            emptyList()
+        },
         unavailable = current.unavailable,
     )
 }
@@ -3178,6 +3282,8 @@ data class ComposerUiState(
     val notifyFollowers: Boolean = false,
     val showInList: Boolean = true,
     val commentable: Boolean = true,
+    /** 发布时在文末加水印（对齐 UniApp addWatermark）；编辑旧帖不追加。 */
+    val appendWatermark: Boolean = true,
     /** 编辑模式下的开关不可用项。 */
     val editing: Boolean = false,
     val submitting: Boolean = false,
@@ -3212,7 +3318,10 @@ class ArticleComposerViewModel(
     val state: StateFlow<ComposerUiState> = _state.asStateFlow()
 
     fun update(transform: (ComposerUiState) -> ComposerUiState) {
+        val before = _state.value.appendWatermark
         _state.update(transform)
+        val after = _state.value.appendWatermark
+        if (before != after) settings.saveComposerWatermarkEnabled(after)
         saveDraft()
     }
 
@@ -3224,11 +3333,14 @@ class ArticleComposerViewModel(
             content = detail.content,
             tags = detail.summary.tags,
             commentable = true,
+            appendWatermark = settings.loadComposerWatermarkEnabled(),
         )
     }
 
     fun reset() {
-        _state.value = ComposerUiState()
+        _state.value = ComposerUiState(
+            appendWatermark = settings.loadComposerWatermarkEnabled(),
+        )
         settings.clearComposerDraft()
     }
 
@@ -3305,9 +3417,15 @@ class ArticleComposerViewModel(
                     )
                     id
                 } else {
+                    // 新帖才追加发自水印（对齐 UniApp addWatermark）；编辑旧帖不重复塞。
+                    val body = if (current.appendWatermark) {
+                        appendComposerWatermark(current.content)
+                    } else {
+                        current.content
+                    }
                     repository.post(
                         title = current.title.trim(),
-                        content = current.content,
+                        content = body,
                         tags = current.tagList.joinToString(","),
                         type = current.type.value,
                         anonymous = current.anonymous,
@@ -3358,9 +3476,33 @@ class ArticleComposerViewModel(
     }
 
     private fun restoreDraft(): ComposerUiState {
-        val draft = settings.loadComposerDraft() ?: return ComposerUiState()
-        return ComposerUiState(title = draft.first, content = draft.second, tags = draft.third)
+        val watermark = settings.loadComposerWatermarkEnabled()
+        val draft = settings.loadComposerDraft()
+            ?: return ComposerUiState(appendWatermark = watermark)
+        return ComposerUiState(
+            title = draft.first,
+            content = draft.second,
+            tags = draft.third,
+            appendWatermark = watermark,
+        )
     }
+}
+
+/**
+ * 对齐 UniApp `post.vue` addWatermark 句式；下载链接用本项目 GitHub Releases，
+ * 禁止照搬摸鱼派 APP 推广帖 `fishpi.cn/article/1745833503658`。
+ */
+internal fun appendComposerWatermark(content: String): String {
+    val trimmed = content.trimEnd()
+    if (trimmed.contains("本文发自") && trimmed.contains("FishPiX")) return trimmed
+    val version = com.fishpix.app.BuildConfig.VERSION_NAME
+    val block = buildString {
+        append("\n\n---\n")
+        append(" >本文发自 [FishPiX APP v")
+        append(version)
+        append("](https://github.com/woshiliuxu/fishpix/releases)，欢迎下载体验")
+    }
+    return trimmed + block
 }
 
 // ═════════════════════════ P0-7 关注 ═════════════════════════
@@ -3537,13 +3679,30 @@ class ConversationViewModel(
         if (!silent && _state.value.loading) return
         if (!silent) _state.update { it.copy(loading = true, error = null) }
         viewModelScope.launch {
+            if (_state.value.conversations.isEmpty()) {
+                runCatching { repository.loadConversations(cacheOnly = true) }
+                    .getOrNull()
+                    ?.first
+                    ?.takeIf { it.isNotEmpty() }
+                    ?.let { cached ->
+                        if (_state.value.requiresLogin) return@launch
+                        _state.update {
+                            it.copy(loading = false, conversations = cached, error = null)
+                        }
+                    }
+            }
             try {
                 val (items, _) = repository.loadConversations()
                 if (_state.value.requiresLogin) return@launch
-                _state.update { it.copy(loading = false, conversations = items) }
+                _state.update { it.copy(loading = false, conversations = items, error = null) }
             } catch (error: Exception) {
                 if (_state.value.requiresLogin) return@launch
-                _state.update { it.copy(loading = false, error = readableError(error)) }
+                _state.update {
+                    it.copy(
+                        loading = false,
+                        error = if (it.conversations.isNotEmpty()) null else readableError(error),
+                    )
+                }
             }
         }
     }
@@ -3675,17 +3834,39 @@ class ConversationViewModel(
         }
         bindPeerSocket(peer.peerUserName)
         viewModelScope.launch {
+            val peerId = peer.peerId
+            runCatching { repository.loadMessages(peerId, cacheOnly = true) }
+                .getOrNull()
+                ?.messages
+                ?.takeIf { it.isNotEmpty() }
+                ?.let { cached ->
+                    if (_state.value.activePeerId != peerId) return@launch
+                    _state.update {
+                        it.copy(
+                            loadingMessages = false,
+                            messages = cached.sortedBy { m -> m.sentAt },
+                            error = null,
+                        )
+                    }
+                }
             try {
-                val page = repository.loadMessages(peer.peerId)
+                val page = repository.loadMessages(peerId)
+                if (_state.value.activePeerId != peerId) return@launch
                 val messages = page.messages.sortedBy { it.sentAt }
                 _state.update { it.copy(loadingMessages = false, messages = messages, error = null) }
-                markPeerRead(peer.peerId)
+                markPeerRead(peerId)
             } catch (error: Exception) {
+                if (_state.value.activePeerId != peerId) return@launch
                 // 从没聊过时服务端 404「资源不存在」——当空会话，别吓人。
                 if (isMissingConversation(error)) {
                     _state.update { it.copy(loadingMessages = false, messages = emptyList(), error = null) }
                 } else {
-                    _state.update { it.copy(loadingMessages = false, error = readableError(error)) }
+                    _state.update {
+                        it.copy(
+                            loadingMessages = false,
+                            error = if (it.messages.isNotEmpty()) null else readableError(error),
+                        )
+                    }
                 }
             }
         }
@@ -3856,6 +4037,22 @@ class BreezemoonViewModel(private val repository: BreezemoonRepository) : ViewMo
         if (_state.value.items.isNotEmpty() && !force) return
         _state.update { it.copy(loading = true, error = null) }
         viewModelScope.launch {
+            if (_state.value.items.isEmpty()) {
+                runCatching { repository.load(cacheOnly = true) }
+                    .getOrNull()
+                    ?.takeIf { it.items.isNotEmpty() }
+                    ?.let { cached ->
+                        _state.update {
+                            it.copy(
+                                loading = false,
+                                items = cached.items,
+                                page = cached.pagination?.page ?: 1,
+                                hasMore = (cached.pagination?.pageCount ?: 1) >
+                                    (cached.pagination?.page ?: 1),
+                            )
+                        }
+                    }
+            }
             try {
                 val page = repository.load()
                 _state.update {
@@ -3864,10 +4061,16 @@ class BreezemoonViewModel(private val repository: BreezemoonRepository) : ViewMo
                         items = page.items,
                         page = page.pagination?.page ?: 1,
                         hasMore = (page.pagination?.pageCount ?: 1) > (page.pagination?.page ?: 1),
+                        error = null,
                     )
                 }
             } catch (error: Exception) {
-                _state.update { it.copy(loading = false, error = readableError(error)) }
+                _state.update {
+                    it.copy(
+                        loading = false,
+                        error = if (it.items.isNotEmpty()) null else readableError(error),
+                    )
+                }
             }
         }
     }

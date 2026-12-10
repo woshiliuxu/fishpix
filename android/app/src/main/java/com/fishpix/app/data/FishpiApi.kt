@@ -206,7 +206,16 @@ class FishpiApi(
          * 否则网页端不显示图标（前端映射表：Web / Mobile / PC / iOS / macOS / **Android** / …）。
          * 早前用 `Web/FishPiX` 会被画成一条鱼，冒充网页端；这里如实报 Android。
          */
-        const val CLIENT_TAG = "Android/FishPiX"
+        /**
+         * 发消息时带给服务端的 client 字段。
+         * 对齐 UniApp：`Android/FishPiXv{versionName}`（品牌/版本，一个斜杠）。
+         */
+        @Volatile
+        var CLIENT_TAG: String = "Android/FishPiX"
+
+        /** 识别本客户端发出的消息（忽略版本后缀；兼容旧的 Android/FishPiX/…）。 */
+        fun isOwnClient(client: String): Boolean =
+            client.startsWith("Android/FishPiX", ignoreCase = true)
         const val BROWSER_UA =
             "Mozilla/5.0 (Linux; Android 13; M2012K11AC) AppleWebKit/537.36 " +
                 "(KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
@@ -719,14 +728,14 @@ private fun parseChatCard(messageType: String, json: JSONObject?): ChatCard {
         size: Int = 20,
         sort: String = "latest",
         type: String = "recent",
+        cacheMode: String? = null,
     ): ArticlePage {
-        val root = execute(
-            Request.Builder()
-                .url("$BASE_URL/articles?p=$page&size=$size&sort=$sort&type=$type")
-                .withAuth()
-                .get()
-                .build()
-        )
+        val builder = Request.Builder()
+            .url("$BASE_URL/articles?p=$page&size=$size&sort=$sort&type=$type")
+            .withAuth()
+            .get()
+        if (cacheMode != null) builder.header(CacheMode.HEADER, cacheMode)
+        val root = execute(builder.build())
         val data = root.optJSONObject("data") ?: JSONObject()
         val list = data.optJSONArray("list") ?: JSONArray()
         val articles = (0 until list.length()).mapNotNull { index ->
@@ -735,14 +744,13 @@ private fun parseChatCard(messageType: String, json: JSONObject?): ChatCard {
         return ArticlePage(articles, parsePagination(data.optJSONObject("pagination")))
     }
 
-    suspend fun getArticleDetail(articleId: String): ArticleDetail {
-        val root = execute(
-            Request.Builder()
-                .url("$BASE_URL/articles/$articleId?includeInteractions=true")
-                .withAuth()
-                .get()
-                .build()
-        )
+    suspend fun getArticleDetail(articleId: String, cacheMode: String? = null): ArticleDetail {
+        val builder = Request.Builder()
+            .url("$BASE_URL/articles/$articleId?includeInteractions=true")
+            .withAuth()
+            .get()
+        if (cacheMode != null) builder.header(CacheMode.HEADER, cacheMode)
+        val root = execute(builder.build())
         val data = root.optJSONObject("data")
             ?: throw ApiException("invalid_response", 200, "文章详情响应缺少 data")
         return parseArticleDetail(data)
@@ -907,7 +915,7 @@ private fun parseChatCard(messageType: String, json: JSONObject?): ChatCard {
     ): String? {
         val body = JSONObject()
             .put("content", content)
-            .put("client", CLIENT_TAG)
+            .put("client", CLIENT_TAG) // 如 Android/FishPiXv3.0.7-dev
         val root = execute(
             Request.Builder()
                 .url("$BASE_URL/chat/messages")
@@ -1167,14 +1175,13 @@ private fun parseChatCard(messageType: String, json: JSONObject?): ChatCard {
     }
 
     /** GET /api/v3/me —— 当前登录用户基础资料。 */
-    suspend fun getMe(): MeProfile {
-        val root = execute(
-            Request.Builder()
-                .url("$BASE_URL/me")
-                .withAuth()
-                .get()
-                .build()
-        )
+    suspend fun getMe(cacheMode: String? = null): MeProfile {
+        val builder = Request.Builder()
+            .url("$BASE_URL/me")
+            .withAuth()
+            .get()
+        if (cacheMode != null) builder.header(CacheMode.HEADER, cacheMode)
+        val root = execute(builder.build())
         val data = root.optJSONObject("data")
             ?: throw ApiException("invalid_response", 200, "用户资料响应缺少 data")
         return parseMe(data)
@@ -2130,6 +2137,23 @@ private fun parseChatCard(messageType: String, json: JSONObject?): ChatCard {
         )
     }
 
+    /**
+     * PUT /api/v3/chat/messages/{targetId}/reactions —— 聊天室消息表态。
+     * 同账号对同一条消息只保留一个表情；同值再提交即取消（与文章/评论一致）。
+     */
+    suspend fun setChatMessageReaction(targetId: String, value: String, idempotencyKey: String): ReactionState {
+        val body = JSONObject().put("value", value)
+        val root = execute(
+            Request.Builder()
+                .url("$BASE_URL/chat/messages/$targetId/reactions")
+                .withAuth()
+                .header("Idempotency-Key", idempotencyKey)
+                .put(body.toString().toRequestBody(jsonMediaType))
+                .build()
+        )
+        return parseReactions(root.optJSONObject("data"), unavailable = false)
+    }
+
     /** GET /api/v3/reactions/emojis —— 可用表态表情目录。 */
     suspend fun getReactionEmojis(): List<ReactionItem> {
         val root = execute(
@@ -2317,14 +2341,17 @@ private fun parseChatCard(messageType: String, json: JSONObject?): ChatCard {
     }
 
     /** GET /api/v3/me/conversations —— 私信会话列表。 */
-    suspend fun getConversations(page: Int = 1, size: Int = 30): Pair<List<Conversation>, Pagination?> {
-        val root = execute(
-            Request.Builder()
-                .url("$BASE_URL/me/conversations?p=$page&size=$size")
-                .withAuth()
-                .get()
-                .build()
-        )
+    suspend fun getConversations(
+        page: Int = 1,
+        size: Int = 30,
+        cacheMode: String? = null,
+    ): Pair<List<Conversation>, Pagination?> {
+        val builder = Request.Builder()
+            .url("$BASE_URL/me/conversations?p=$page&size=$size")
+            .withAuth()
+            .get()
+        if (cacheMode != null) builder.header(CacheMode.HEADER, cacheMode)
+        val root = execute(builder.build())
         val data = root.optJSONObject("data") ?: JSONObject()
         val list = data.optJSONArray("list") ?: data.optJSONArray("conversations") ?: JSONArray()
         val items = (0 until list.length()).mapNotNull { i ->
@@ -2366,11 +2393,14 @@ private fun parseChatCard(messageType: String, json: JSONObject?): ChatCard {
         size: Int = 30,
         before: Long? = null,
         after: Long? = null,
+        cacheMode: String? = null,
     ): PrivateMessagePage {
         var url = "$BASE_URL/me/conversations/$peerId/messages?size=$size"
         if (before != null) url += "&before=$before"
         if (after != null) url += "&after=$after"
-        val root = execute(Request.Builder().url(url).withAuth().get().build())
+        val builder = Request.Builder().url(url).withAuth().get()
+        if (cacheMode != null) builder.header(CacheMode.HEADER, cacheMode)
+        val root = execute(builder.build())
         val data = root.optJSONObject("data") ?: JSONObject()
         val list = data.optJSONArray("list") ?: data.optJSONArray("messages") ?: JSONArray()
         val items = (0 until list.length()).mapNotNull { i ->
@@ -2443,14 +2473,17 @@ private fun parseChatCard(messageType: String, json: JSONObject?): ChatCard {
     // ═════════════════════════ P0-9 清风明月 ═════════════════════════
 
     /** GET /api/v3/breezemoons —— 全局清风流。 */
-    suspend fun getBreezemoons(page: Int = 1, size: Int = 20): BreezemoonPage {
-        val root = execute(
-            Request.Builder()
-                .url("$BASE_URL/breezemoons?p=$page&size=$size")
-                .withAuth()
-                .get()
-                .build()
-        )
+    suspend fun getBreezemoons(
+        page: Int = 1,
+        size: Int = 20,
+        cacheMode: String? = null,
+    ): BreezemoonPage {
+        val builder = Request.Builder()
+            .url("$BASE_URL/breezemoons?p=$page&size=$size")
+            .withAuth()
+            .get()
+        if (cacheMode != null) builder.header(CacheMode.HEADER, cacheMode)
+        val root = execute(builder.build())
         val data = root.optJSONObject("data") ?: JSONObject()
         val list = data.optJSONArray("list") ?: JSONArray()
         val items = (0 until list.length()).mapNotNull { index ->

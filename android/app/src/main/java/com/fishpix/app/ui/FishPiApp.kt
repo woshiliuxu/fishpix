@@ -103,7 +103,6 @@ import com.fishpix.app.state.ConversationUiState
 import com.fishpix.app.state.BreezemoonUiState
 import com.fishpix.app.state.CommentUiState
 import com.fishpix.app.state.InteractionViewModel
-import com.fishpix.app.state.RegisterViewModel
 import com.fishpix.app.state.UpdateViewModel
 import com.fishpix.app.state.AlertViewModel
 import com.fishpix.app.state.AppTab
@@ -255,7 +254,6 @@ fun FishPiApp(
     val followViewModel: FollowViewModel = viewModel(factory = factory)
     val conversationViewModel: ConversationViewModel = viewModel(factory = factory)
     val breezemoonViewModel: BreezemoonViewModel = viewModel(factory = factory)
-    val registerViewModel: RegisterViewModel = viewModel(factory = factory)
     val updateViewModel: UpdateViewModel = viewModel(factory = factory)
 
     val commentState by commentViewModel.state.collectAsState()
@@ -264,7 +262,6 @@ fun FishPiApp(
     val followState by followViewModel.state.collectAsState()
     val conversationState by conversationViewModel.state.collectAsState()
     val breezemoonState by breezemoonViewModel.state.collectAsState()
-    val registerState by registerViewModel.state.collectAsState()
     val updateState by updateViewModel.state.collectAsState()
 
     val authState by authViewModel.state.collectAsState()
@@ -323,6 +320,8 @@ fun FishPiApp(
 
     // ── P0-2 长按消息菜单 / P0-3 红包 ──
     var messageActionTarget by remember { mutableStateOf<MessageMenuTarget?>(null) }
+    /** 聊天室长按「表态」选中的消息；与文章/评论表态共用底部表情条。 */
+    var chatReactionTarget by remember { mutableStateOf<ChatMessage?>(null) }
     // 撤回二次确认：点「撤回」后先弹确认框（confirm 标记），再真正发请求。
     var revokeConfirmTarget by remember { mutableStateOf<ChatMessage?>(null) }
     // 剪贴板复制结果提示。
@@ -363,8 +362,7 @@ fun FishPiApp(
     LaunchedEffect(shellState.composerVisible) {
         if (!shellState.composerVisible) composerFullscreen = false
     }
-    // P0-10 注册页盖在登录页上；P0-11 关于页盖在设置页上。都是纯局部路由。
-    var registerVisible by remember { mutableStateOf(false) }
+    // P0-11 关于页盖在设置页上（应用内注册入口已关掉，改走官网）。
     var aboutVisible by remember { mutableStateOf(false) }
     // 外链安全确认：确认后再交给系统浏览器。
     var pendingExternalUrl by remember { mutableStateOf<String?>(null) }
@@ -539,11 +537,6 @@ fun FishPiApp(
     BackHandler(enabled = loginVisible && hasEnteredShell) {
         loginRequested = false
     }
-    // 注册页盖在登录页之上：返回先关注册页。
-    BackHandler(enabled = loginVisible && registerVisible) {
-        registerVisible = false
-    }
-
     // 打开某人的个人页 / 我的内容某个入口时同步触发对应 ViewModel 的加载。
     LaunchedEffect(shellState.viewingUser) {
         val user = shellState.viewingUser
@@ -582,7 +575,6 @@ fun FishPiApp(
                     loginRequested = false
                     shellViewModel.selectTab(AppTab.Articles)
                 },
-                onRegister = { registerVisible = true },
                 onClearError = { authViewModel.clearError() },
                 onSwitchAccount = { userName ->
                     if (authViewModel.switchAccount(userName)) {
@@ -594,18 +586,7 @@ fun FishPiApp(
                 },
                 modifier = modifier.fillMaxSize(),
             )
-            // 注册页整页盖在登录页之上（P0-10）。
-            if (registerVisible) {
-                RegisterScreen(
-                    state = registerState,
-                    onLoadOptions = { registerViewModel.loadOptions() },
-                    onUpdate = { registerViewModel.update(it) },
-                    onRequestSms = { registerViewModel.requestSms() },
-                    onComplete = { registerViewModel.complete() },
-                    onDone = { registerVisible = false },
-                    modifier = Modifier.fillMaxSize().background(fishPiBackdropColor()),
-                )
-            }
+            // 应用内注册页暂不挂入口（未接人机验证）；登录页「去网页注册」打开官网。
             return@FishPiTheme
         }
 
@@ -960,6 +941,16 @@ fun FishPiApp(
                                     )
                                 }
                             },
+                            onOpenFeedbackDm = { userName ->
+                                if (authState.token.isNullOrBlank()) {
+                                    copiedHint = "请先登录后再私信反馈"
+                                } else {
+                                    aboutVisible = false
+                                    shellViewModel.closeSettings()
+                                    shellViewModel.selectTab(AppTab.Messages)
+                                    conversationViewModel.openByUserName(userName = userName)
+                                }
+                            },
                             modifier = Modifier.fillMaxSize().background(fishPiBackdropColor()),
                         )
                     }
@@ -1180,6 +1171,11 @@ fun FishPiApp(
                             messageActionTarget = null
                             revokeConfirmTarget = msg
                         },
+                        onReact = {
+                            chatReactionTarget = msg
+                            interactionViewModel.loadEmojiOptions()
+                            reactionPickerVisible = true
+                        },
                         onAddEmoji = { url ->
                             // 先给即时反馈：网络返回前用户也能看到提示（以前只在结束后闪一下，容易错过）。
                             copiedHint = "正在加入表情包…"
@@ -1291,7 +1287,7 @@ fun FishPiApp(
                     )
                 }
 
-                // ── P0-5 表态选择：目标为 null 时是文章表态，非空是评论表态 ──
+                // ── P0-5 表态选择：聊天消息 / 评论 / 文章 ──
                 if (reactionPickerVisible) {
                     ReactionPickerSheet(
                         options = if (interactionState.emojisLoaded && interactionState.emojiOptions.isNotEmpty()) {
@@ -1300,14 +1296,22 @@ fun FishPiApp(
                             FallbackReactionEmojis
                         },
                         onPick = { item ->
-                            val target = commentReactionTarget
-                            if (target != null) commentViewModel.toggleReaction(target, item.value)
-                            else interactionViewModel.toggleReaction(item.value)
+                            val chatTarget = chatReactionTarget
+                            val commentTarget = commentReactionTarget
+                            when {
+                                chatTarget != null ->
+                                    chatViewModel.toggleMessageReaction(chatTarget.id, item.value)
+                                commentTarget != null ->
+                                    commentViewModel.toggleReaction(commentTarget, item.value)
+                                else -> interactionViewModel.toggleReaction(item.value)
+                            }
                             reactionPickerVisible = false
+                            chatReactionTarget = null
                             commentReactionTarget = null
                         },
                         onDismiss = {
                             reactionPickerVisible = false
+                            chatReactionTarget = null
                             commentReactionTarget = null
                         },
                     )

@@ -35,6 +35,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -180,7 +181,6 @@ fun LoginScreen(
     state: AuthUiState,
     onLogin: (String, String, String) -> Unit,
     onGuest: () -> Unit,
-    onRegister: () -> Unit = {},
     onClearError: () -> Unit,
     onSwitchAccount: (String) -> Unit = {},
     modifier: Modifier = Modifier,
@@ -189,6 +189,7 @@ fun LoginScreen(
     var password by remember { mutableStateOf("") }
     var mfaCode by remember { mutableStateOf("") }
     val colors = GlasmioTheme.colors
+    val context = LocalContext.current
 
     Box(modifier = modifier.fillMaxSize()) {
         AuthAmbientBackground()
@@ -378,8 +379,9 @@ fun LoginScreen(
                     .clickable(onClick = onGuest)
                     .padding(vertical = 10.dp),
             )
+            // 应用内注册依赖人机验证 SDK，暂未接入也无法自测；对齐 UniApp：跳官网注册。
             Text(
-                text = "没有账号？注册新账号",
+                text = "没有账号？去网页注册",
                 style = MaterialTheme.typography.bodyMedium,
                 fontSize = 14.sp,
                 fontWeight = FontWeight.Medium,
@@ -387,7 +389,24 @@ fun LoginScreen(
                 textAlign = TextAlign.Center,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable(onClick = onRegister)
+                    .clickable {
+                        android.widget.Toast
+                            .makeText(
+                                context,
+                                "请到摸鱼派官网完成注册（含人机验证）",
+                                android.widget.Toast.LENGTH_LONG,
+                            )
+                            .show()
+                        runCatching {
+                            context.startActivity(
+                                android.content.Intent(
+                                    android.content.Intent.ACTION_VIEW,
+                                    // 带邀请码：新用户与邀请人各得 200 积分。
+                                    android.net.Uri.parse("https://fishpi.cn/register?r=otis1026"),
+                                ),
+                            )
+                        }
+                    }
                     .padding(vertical = 10.dp),
             )
             Spacer(Modifier.height(32.dp))

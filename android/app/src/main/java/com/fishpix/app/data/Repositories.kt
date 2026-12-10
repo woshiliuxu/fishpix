@@ -90,11 +90,26 @@ class ArticleRepository(private val api: FishpiApi) {
     /** P1：文章当前热度（失败由调用方兜底）。 */
     suspend fun loadArticleHeat(articleId: String): Int = api.getArticleHeat(articleId)
 
-    suspend fun loadArticles(page: Int = 1, type: String): ArticlePage =
-        api.getArticles(page = page, size = 20, type = type)
+    suspend fun loadArticles(
+        page: Int = 1,
+        type: String,
+        cacheOnly: Boolean = false,
+    ): ArticlePage =
+        api.getArticles(
+            page = page,
+            size = 20,
+            type = type,
+            cacheMode = if (cacheOnly) CacheMode.ONLY else null,
+        )
 
-    suspend fun loadArticleDetail(articleId: String): ArticleDetail =
-        api.getArticleDetail(articleId)
+    suspend fun loadArticleDetail(
+        articleId: String,
+        cacheOnly: Boolean = false,
+    ): ArticleDetail =
+        api.getArticleDetail(
+            articleId,
+            cacheMode = if (cacheOnly) CacheMode.ONLY else null,
+        )
 
     suspend fun rewardArticle(articleId: String, idempotencyKey: String) =
         api.rewardArticle(articleId, idempotencyKey)
@@ -164,6 +179,12 @@ class ChatRepository(private val api: FishpiApi) {
 
     suspend fun revokeMessage(messageId: String, idempotencyKey: String) =
         api.revokeChatMessage(messageId, idempotencyKey)
+
+    suspend fun setMessageReaction(
+        messageId: String,
+        value: String,
+        idempotencyKey: String,
+    ): ReactionState = api.setChatMessageReaction(messageId, value, idempotencyKey)
 
     suspend fun createRedPacket(
         type: String,
@@ -293,13 +314,29 @@ class FollowRepository(private val api: FishpiApi) {
 
 /** 私信：会话列表 / 详情 / 发送 / 已读 / 转账。 */
 class ConversationRepository(private val api: FishpiApi) {
-    suspend fun loadConversations(page: Int = 1): Pair<List<Conversation>, Pagination?> =
-        api.getConversations(page = page)
+    suspend fun loadConversations(
+        page: Int = 1,
+        cacheOnly: Boolean = false,
+    ): Pair<List<Conversation>, Pagination?> =
+        api.getConversations(
+            page = page,
+            cacheMode = if (cacheOnly) CacheMode.ONLY else null,
+        )
 
     suspend fun loadConversation(peerId: String): Conversation? = api.getConversation(peerId)
 
-    suspend fun loadMessages(peerId: String, size: Int = 30, before: Long? = null): PrivateMessagePage =
-        api.getPrivateMessages(peerId, size = size, before = before)
+    suspend fun loadMessages(
+        peerId: String,
+        size: Int = 30,
+        before: Long? = null,
+        cacheOnly: Boolean = false,
+    ): PrivateMessagePage =
+        api.getPrivateMessages(
+            peerId,
+            size = size,
+            before = before,
+            cacheMode = if (cacheOnly) CacheMode.ONLY else null,
+        )
 
     suspend fun send(peerId: String, content: String, idempotencyKey: String) =
         api.sendPrivateMessage(peerId, content, idempotencyKey)
@@ -315,7 +352,16 @@ class ConversationRepository(private val api: FishpiApi) {
 
 /** 清风明月全局流与发布。 */
 class BreezemoonRepository(private val api: FishpiApi) {
-    suspend fun load(page: Int = 1, size: Int = 20): BreezemoonPage = api.getBreezemoons(page, size)
+    suspend fun load(
+        page: Int = 1,
+        size: Int = 20,
+        cacheOnly: Boolean = false,
+    ): BreezemoonPage =
+        api.getBreezemoons(
+            page = page,
+            size = size,
+            cacheMode = if (cacheOnly) CacheMode.ONLY else null,
+        )
 
     suspend fun post(content: String, idempotencyKey: String) = api.postBreezemoon(content, idempotencyKey)
 }
@@ -339,7 +385,8 @@ class EmojiRepository(private val api: FishpiApi) {
 
 /** 个人主页：/me + 公开资料(cardBg) + 会员 + 签到 + 勋章。 */
 class ProfileRepository(private val api: FishpiApi) {
-    suspend fun loadMe(): MeProfile = api.getMe()
+    suspend fun loadMe(cacheOnly: Boolean = false): MeProfile =
+        api.getMe(cacheMode = if (cacheOnly) CacheMode.ONLY else null)
 
     suspend fun loadPublicUser(userName: String): MeProfile = api.getPublicUser(userName)
 
