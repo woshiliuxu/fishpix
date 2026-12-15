@@ -1,6 +1,7 @@
 package com.fishpix.app.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -11,6 +12,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -21,19 +23,25 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.positionInRoot
-import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -43,8 +51,11 @@ import androidx.compose.ui.unit.sp
 import com.fishpix.app.data.ArticleDetail
 import com.fishpix.app.data.Comment
 import com.fishpix.app.state.ArticleUiState
+import kotlinx.coroutines.launch
 import io.github.neoruaa.glasmio.core.GlasmioTheme
+import io.github.neoruaa.glasmio.core.systemGray5
 import io.github.neoruaa.glasmio.icons.SfIcon
+import io.github.neoruaa.glasmio.ui.GlasmioBottomSheet
 import io.github.neoruaa.glasmio.ui.GlasmioGroupedList
 import io.github.neoruaa.glasmio.ui.GlasmioListRow
 
@@ -64,10 +75,8 @@ internal fun ArticleDetailScreen(
     commentState: com.fishpix.app.state.CommentUiState,
     interactionState: com.fishpix.app.state.InteractionUiState,
     contentPadding: PaddingValues,
-    topBarInset: Dp,
     onBack: () -> Unit,
     onRetry: () -> Unit,
-    onTitleVisible: (Boolean) -> Unit,
     onOpenUser: (String) -> Unit,
     // ── P0-4 / P0-5 回调 ──
     onLoadMoreComments: () -> Unit = {},
@@ -90,8 +99,36 @@ internal fun ArticleDetailScreen(
 ) {
     val listState = rememberLazyListState()
     var imageViewer by remember { mutableStateOf<ImageViewerRequest?>(null) }
+    var videoRequest by remember { mutableStateOf<VideoPlayRequest?>(null) }
+    var inlineTrigger by remember { mutableStateOf<InlineVideoTrigger?>(null) }
+    // 正文里已有的视频卡片：点「B站链接」时优先滚到卡片原位播放，没有卡片才进全屏。
+    val articleVideoUrls = remember(state.detail) {
+        state.detail?.let { detail ->
+            extractVideoUrls(displayRichText(detail.contentHtml, detail.content))
+        }.orEmpty()
+    }
     val openImages: (List<String>, Int) -> Unit = { urls, index ->
         imageViewer = ImageViewerRequest(urls, index)
+    }
+    // 文章里的「B站链接」、评论里的播放器链接都直接进播放器，不再弹外链确认。
+    val openLink: (String) -> Unit = { raw ->
+        val bili = parseBilibiliVideo(raw)
+        if (bili != null) {
+            val matched = articleVideoUrls.firstOrNull {
+                parseBilibiliVideo(it)?.bvid.equals(bili.bvid, ignoreCase = true)
+            }
+            if (matched != null) {
+                inlineTrigger = InlineVideoTrigger(
+                    bvid = bili.bvid,
+                    url = matched,
+                    nonce = (inlineTrigger?.nonce ?: 0) + 1,
+                )
+            } else {
+                videoRequest = VideoPlayRequest(rawUrl = raw, bilibili = bili)
+            }
+        } else {
+            onOpenLink(raw)
+        }
     }
     // 悬浮胶囊「评论」→ 滚到评论区标题（header / 正文 / 互动条之后）。
     LaunchedEffect(commentsJumpTick) {
@@ -102,19 +139,11 @@ internal fun ArticleDetailScreen(
         val target = (3 + niceBlock).coerceIn(0, total - 1)
         listState.animateScrollToItem(target)
     }
-    val density = LocalDensity.current
-    // 标题底边在屏幕坐标系里的 y；滚到顶栏下方 (< topBarInset) 就让顶栏接管标题。
-    var titleBottomInRoot by remember { mutableFloatStateOf(Float.MAX_VALUE) }
-    val insetPx = with(density) { topBarInset.toPx() }
-
     // 换文章时回到顶部（从「我的」进和从列表进共用同一个详情叠层）。
     LaunchedEffect(state.selectedArticleId) {
-        onTitleVisible(false)
         onCapsuleVisible(true)
+        inlineTrigger = null
         listState.scrollToItem(0)
-    }
-    LaunchedEffect(titleBottomInRoot, insetPx) {
-        onTitleVisible(titleBottomInRoot < insetPx)
     }
     // 上滑（读更多）藏胶囊，下滑再出来；到顶强制显示。
     LaunchedEffect(listState, state.selectedArticleId) {
@@ -160,7 +189,6 @@ internal fun ArticleDetailScreen(
                         detail = detail,
                         heat = state.detailHeat,
                         onOpenUser = onOpenUser,
-                        onTitlePositioned = { y -> titleBottomInRoot = y },
                     )
                 }
                 item {
@@ -169,7 +197,8 @@ internal fun ArticleDetailScreen(
                         rewarding = state.rewarding,
                         onRewardRequest = onRewardRequest,
                         onOpenImage = openImages,
-                        onOpenLink = onOpenLink,
+                        onOpenLink = openLink,
+                        inlineVideoTrigger = inlineTrigger,
                     )
                 }
                 // 动作按钮只留底部胶囊；页面上只保留表态汇总（对齐 UniApp）。
@@ -197,7 +226,7 @@ internal fun ArticleDetailScreen(
                             onVote = onVoteComment,
                             onReaction = onCommentReaction,
                             onOpenImage = openImages,
-                            onOpenLink = onOpenLink,
+                            onOpenLink = openLink,
                         )
                     }
                 }
@@ -217,7 +246,7 @@ internal fun ArticleDetailScreen(
                         onVote = onVoteComment,
                         onReaction = onCommentReaction,
                         onOpenImage = openImages,
-                        onOpenLink = onOpenLink,
+                        onOpenLink = openLink,
                     )
                 }
                 item {
@@ -243,6 +272,12 @@ internal fun ArticleDetailScreen(
     imageViewer?.let { request ->
         FishPiImageViewer(request = request, onDismiss = { imageViewer = null })
     }
+    videoRequest?.let { request ->
+        VideoPlayerDialog(
+            request = request,
+            onDismiss = { videoRequest = null },
+        )
+    }
     }
 }
 
@@ -252,7 +287,6 @@ private fun ArticleDetailHeader(
     detail: ArticleDetail,
     heat: Int?,
     onOpenUser: (String) -> Unit,
-    onTitlePositioned: (Float) -> Unit,
 ) {
     val colors = GlasmioTheme.colors
     val summary = detail.summary
@@ -281,9 +315,6 @@ private fun ArticleDetailHeader(
             fontSize = 22.sp,
             lineHeight = 30.sp,
             color = colors.content,
-            modifier = Modifier.onGloballyPositioned { coordinates ->
-                onTitlePositioned(coordinates.positionInRoot().y + coordinates.size.height)
-            },
         )
         Spacer(Modifier.height(16.dp))
 
@@ -360,12 +391,14 @@ private fun ArticleDetailBody(
     onRewardRequest: () -> Unit,
     onOpenImage: (List<String>, Int) -> Unit = { _, _ -> },
     onOpenLink: (String) -> Unit = {},
+    inlineVideoTrigger: InlineVideoTrigger? = null,
 ) {
     val colors = GlasmioTheme.colors
     val isThought = detail.contentFormat.equals("thought", ignoreCase = true)
+    // 对齐网页版 ArticleView.vue 的 .body：15px / 行高 1.85。
     val bodyStyle = MaterialTheme.typography.bodyMedium.copy(
-        fontSize = 16.sp,
-        lineHeight = 28.sp,
+        fontSize = 15.sp,
+        lineHeight = 27.75.sp,
         color = colors.content,
     )
     Column(modifier = Modifier.padding(horizontal = 16.dp)) {
@@ -404,17 +437,15 @@ private fun ArticleDetailBody(
                     color = colors.tertiaryContent,
                 )
             } else {
-                MiniMarkdown(
+                ArticleMarkdown(
                     text = markdown,
                     bodyStyle = bodyStyle,
                     color = colors.content,
                     modifier = Modifier.fillMaxWidth(),
-                    blockSpacing = 14.dp,
-                    headingScale = 1.28f,
-                    showImages = true,
                     imageMaxHeight = 520.dp,
                     onImageClick = { url -> openMarkdownImages(markdown, url, onOpenImage) },
                     onOpenLink = onOpenLink,
+                    inlineVideoTrigger = inlineVideoTrigger,
                 )
             }
         }
@@ -437,9 +468,12 @@ private fun ArticleDetailBody(
 }
 
 /**
- * UniApp `reward-section`：
- * - 已打赏 / 作者：展示正文 + 「已解锁」脚注
- * - 未打赏：锁图标 + 积分 +「打赏可见」按钮
+ * UniApp `reward-section`（`pages/article/detail.vue`）：
+ * - 白色圆角卡片 + 45° 橙色斜条纹底纹
+ * - 未打赏：奶油黄虚线框（锁图标 + 文案 / 积分 / 打赏人数 + 橙色胶囊「打赏可见」）
+ * - 已打赏 / 作者：正文 + 虚线分隔 + 右下橙色胶囊「N人打赏 / 已解锁打赏内容」
+ *
+ * 暗夜沿用同一结构：卡片用暗色底、奶油黄换薄橙底、文字橙提亮，保证可读。
  */
 @Composable
 private fun ArticleRewardSection(
@@ -455,51 +489,86 @@ private fun ArticleRewardSection(
         displayRichText(detail.rewardContentHtml, detail.rewardContent)
     }
     val unlocked = detail.rewarded && reward.isNotBlank()
+    val dark = LocalFishPiDark.current
+    val cardShape = RoundedCornerShape(14.dp)
+    val cardBg = if (dark) Color(0xFF232323) else Color.White
+    val lockedBg = if (dark) Color(0xFFFF9A2E).copy(alpha = 0.10f) else Color(0xFFFFF8E1)
+    // 文字 / 图标橙：亮底上用深橙压对比度，暗夜提亮。
+    val orangeInk = if (dark) Color(0xFFFFB35C) else Color(0xFFC25A00)
+    val iconOrange = if (dark) Color(0xFFFFB35C) else Color(0xFFFF8000)
+    val dashed = if (dark) {
+        Color(0xFFFFB35C).copy(alpha = 0.42f)
+    } else {
+        Color(0xFFFF8000).copy(alpha = 0.34f)
+    }
+    val stripeColor = if (dark) Color(0xFFFFB35C) else Color(0xFFFF8000)
+    val btnBg = if (dark) Color(0xFFFFB04D) else Color(0xFFFF8A1F)
+    val btnInk = Color(0xFF3A1D00)
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .background(FishPiColors.AccentSoft.copy(alpha = 0.55f))
-            .padding(14.dp),
+            .clip(cardShape)
+            .background(cardBg)
+            .rewardStripes(stripeColor, if (dark) 0.055f else 0.045f)
+            .padding(12.dp),
     ) {
         if (unlocked) {
-            MiniMarkdown(
-                text = reward,
-                bodyStyle = bodyStyle,
-                color = colors.content,
-                modifier = Modifier.fillMaxWidth(),
-                blockSpacing = 10.dp,
-                headingScale = 1.15f,
-                showImages = true,
-                imageMaxHeight = 420.dp,
-                onImageClick = { url -> openMarkdownImages(reward, url, onOpenImage) },
-                onOpenLink = onOpenLink,
-            )
-            Spacer(Modifier.height(10.dp))
-            Text(
-                text = "已解锁打赏内容",
-                fontSize = 12.sp,
-                color = FishPiColors.AccentInk,
+            Column(
                 modifier = Modifier
-                    .align(Alignment.End)
-                    .clip(RoundedCornerShape(20.dp))
-                    .background(FishPiColors.Accent.copy(alpha = 0.18f))
-                    .padding(horizontal = 10.dp, vertical = 3.dp),
-            )
+                    .fillMaxWidth()
+                    .padding(horizontal = 4.dp, vertical = 4.dp),
+            ) {
+                MiniMarkdown(
+                    text = reward,
+                    bodyStyle = bodyStyle,
+                    color = colors.content,
+                    modifier = Modifier.fillMaxWidth(),
+                    blockSpacing = 10.dp,
+                    headingScale = 1.15f,
+                    showImages = true,
+                    imageMaxHeight = 420.dp,
+                    onImageClick = { url -> openMarkdownImages(reward, url, onOpenImage) },
+                    onOpenLink = onOpenLink,
+                )
+                Spacer(Modifier.height(10.dp))
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(1.dp)
+                        .dashedLine(dashed),
+                )
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    text = if (detail.rewardedCnt > 0) {
+                        "${detail.rewardedCnt}人打赏"
+                    } else {
+                        "已解锁打赏内容"
+                    },
+                    fontSize = 12.sp,
+                    color = orangeInk,
+                    modifier = Modifier
+                        .align(Alignment.End)
+                        .clip(RoundedCornerShape(30.dp))
+                        .background(Color(0xFFFF9A2E).copy(alpha = if (dark) 0.16f else 0.13f))
+                        .padding(horizontal = 12.dp, vertical = 4.dp),
+                )
+            }
         } else {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(10.dp))
-                    .background(colors.elevatedBackground.copy(alpha = 0.72f))
-                    .padding(horizontal = 12.dp, vertical = 12.dp),
+                    .background(lockedBg)
+                    .dashedRoundedBorder(dashed, 10.dp)
+                    .padding(horizontal = 14.dp, vertical = 14.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 SfIcon(
                     systemName = "lock",
                     contentDescription = null,
-                    size = 28.dp,
-                    tint = FishPiColors.Accent,
+                    size = 26.dp,
+                    tint = iconOrange,
                 )
                 Spacer(Modifier.width(12.dp))
                 Column(modifier = Modifier.weight(1f)) {
@@ -510,32 +579,98 @@ private fun ArticleRewardSection(
                         color = colors.content,
                     )
                     if (detail.rewardPoint > 0) {
-                        Spacer(Modifier.height(2.dp))
+                        Spacer(Modifier.height(3.dp))
                         Text(
                             text = "${detail.rewardPoint} 积分",
-                            fontSize = 16.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = FishPiColors.AccentInk,
+                            fontSize = 19.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = orangeInk,
+                        )
+                    }
+                    if (detail.rewardedCnt > 0) {
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            text = "${detail.rewardedCnt}人已打赏",
+                            fontSize = 12.sp,
+                            color = colors.tertiaryContent,
                         )
                     }
                 }
+                Spacer(Modifier.width(8.dp))
                 Box(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(20.dp))
-                        .background(FishPiColors.Accent)
+                        .clip(RoundedCornerShape(50))
+                        .background(btnBg)
                         .clickable(enabled = !rewarding, onClick = onRewardRequest)
-                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                        .padding(horizontal = 18.dp, vertical = 9.dp),
                 ) {
                     Text(
                         text = if (rewarding) "处理中…" else "打赏可见",
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = FishPiColors.AccentInk,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = btnInk,
                     )
                 }
             }
         }
     }
+}
+
+/** UniApp `.reward-section::before`：45° 橙色斜条纹。 */
+private fun Modifier.rewardStripes(color: Color, alpha: Float): Modifier = drawBehind {
+    val stripe = 6.dp.toPx()
+    val period = stripe * 2f
+    val h = size.height
+    val lineColor = color.copy(alpha = alpha)
+    var x = -h
+    while (x < size.width + h) {
+        drawLine(
+            color = lineColor,
+            start = Offset(x, 0f),
+            end = Offset(x + h, h),
+            strokeWidth = stripe,
+            cap = StrokeCap.Butt,
+        )
+        x += period
+    }
+}
+
+/** 圆角虚线边框（UniApp `.reward-locked` 的 1px dashed）。 */
+private fun Modifier.dashedRoundedBorder(
+    color: Color,
+    radius: Dp,
+    strokeWidth: Dp = 1.dp,
+): Modifier = drawBehind {
+    val stroke = strokeWidth.toPx()
+    drawRoundRect(
+        color = color,
+        topLeft = Offset(stroke / 2f, stroke / 2f),
+        size = Size(size.width - stroke, size.height - stroke),
+        cornerRadius = CornerRadius(radius.toPx(), radius.toPx()),
+        style = Stroke(
+            width = stroke,
+            pathEffect = PathEffect.dashPathEffect(
+                floatArrayOf(5.dp.toPx(), 4.dp.toPx()),
+                0f,
+            ),
+        ),
+    )
+}
+
+/** 水平虚线分隔（UniApp `.reward-footer` 的 1px dashed 顶边）。 */
+private fun Modifier.dashedLine(color: Color): Modifier = drawBehind {
+    val y = size.height / 2f
+    drawLine(
+        color = color,
+        start = Offset(0f, y),
+        end = Offset(size.width, y),
+        strokeWidth = 1.dp.toPx(),
+        cap = StrokeCap.Round,
+        pathEffect = PathEffect.dashPathEffect(
+            floatArrayOf(5.dp.toPx(), 4.dp.toPx()),
+            0f,
+        ),
+    )
 }
 
 /**
@@ -548,18 +683,16 @@ private fun ArticleRewardSection(
 private fun displayRichText(html: String, source: String): String {
     val mdRaw = source.trim()
     val htmlRaw = html.trim()
-    val preferred = when {
-        mdRaw.isNotBlank() && looksLikeMarkdownWithLinks(mdRaw) -> mdRaw
-        htmlRaw.isNotBlank() -> htmlRaw
-        else -> mdRaw
-    }
+    // 正文 Markdown 源是权威：HTML 只用来补全链接标题；以前在源里没有链接/标题时优先取 HTML，
+    // 段落被粗剥成换行，是「间距忽远忽近」的来源。
+    val preferred = if (mdRaw.isNotBlank()) mdRaw else htmlRaw
     val secondary = when {
         preferred === mdRaw -> htmlRaw
         else -> mdRaw
     }
-    var text = normalizeRichText(preferred)
+    var text = normalizeArticleRichText(preferred)
     if (secondary.isNotBlank() && secondary != preferred) {
-        text = enrichArticleLinkLabels(text, normalizeRichText(secondary))
+        text = enrichArticleLinkLabels(text, normalizeArticleRichText(secondary))
     }
     return com.fishpix.app.data.EmojiShortcodes.render(
         com.fishpix.app.data.EmojiShortcodes.expandImageShortcodes(text),
@@ -659,7 +792,7 @@ private fun ArticleReactionSummary(
                 Text(
                     text = "${item.emoji} ${item.count}".trim(),
                     fontSize = 13.sp,
-                    color = if (item.selected) FishPiColors.AccentInk else colors.secondaryContent,
+                    color = if (item.selected) fishPiAccentInk(LocalFishPiDark.current) else colors.secondaryContent,
                     modifier = Modifier
                         .clip(RoundedCornerShape(12.dp))
                         .background(
@@ -793,7 +926,7 @@ private fun CommentThreadBlock(
                     "展开全部 ${thread.replies.size} 条回复"
                 },
                 fontSize = 12.sp,
-                color = if (LocalFishPiDark.current) FishPiColors.AccentDark else FishPiColors.AccentInk,
+                color = fishPiAccentInk(LocalFishPiDark.current),
                 modifier = Modifier
                     .padding(start = 56.dp, top = 2.dp, bottom = 6.dp)
                     .clickable { expanded = !expanded },
@@ -929,7 +1062,7 @@ private fun CommentItem(
                     Text(
                         text = "${item.emoji} ${item.count}".trim(),
                         fontSize = 12.sp,
-                        color = if (item.selected) FishPiColors.AccentInk else colors.secondaryContent,
+                        color = if (item.selected) fishPiAccentInk(LocalFishPiDark.current) else colors.secondaryContent,
                         modifier = Modifier
                             .clip(RoundedCornerShape(10.dp))
                             .background(
@@ -1008,7 +1141,7 @@ private fun CommentAction(
     enabled: Boolean = true,
 ) {
     val colors = GlasmioTheme.colors
-    val tint = if (active) FishPiColors.Accent else colors.tertiaryContent
+    val tint = if (active) fishPiAccentInk(LocalFishPiDark.current) else colors.tertiaryContent
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier.clickable(enabled = enabled, onClick = onClick),
@@ -1053,7 +1186,7 @@ private fun CommentsFooter(
                 Text(
                     text = if (commentState.loadingMore) "加载中…" else "更多评论",
                     fontSize = 13.sp,
-                    color = if (LocalFishPiDark.current) FishPiColors.AccentDark else FishPiColors.AccentInk,
+                    color = fishPiAccentInk(LocalFishPiDark.current),
                     modifier = Modifier.clickable(enabled = !commentState.loadingMore, onClick = onLoadMore),
                 )
             }
@@ -1079,4 +1212,341 @@ private fun openMarkdownImages(
     val urls = gallery.ifEmpty { listOf(abs) }
     val index = urls.indexOf(abs).let { if (it >= 0) it else 0 }
     onOpenImage(urls, index)
+}
+
+/**
+ * 独立评论弹层：「看评论」不再把正文滚走，而是在上层弹出评论列表。
+ * 关闭后正文滚动位置原样保留，可以接着读。
+ */
+@Composable
+internal fun ArticleCommentsSheet(
+    commentState: com.fishpix.app.state.CommentUiState,
+    articleAuthorUserName: String,
+    commentCount: Int,
+    onDismiss: () -> Unit,
+    onLoadMore: () -> Unit,
+    onRetry: () -> Unit,
+    onOpenUser: (String) -> Unit,
+    onCompose: () -> Unit,
+    onReplyTo: (Comment) -> Unit,
+    onDelete: (Comment) -> Unit,
+    onThank: (Comment) -> Unit,
+    onVote: (Comment) -> Unit,
+    onReaction: (Comment, String) -> Unit,
+    onOpenLink: (String) -> Unit = {},
+) {
+    val colors = GlasmioTheme.colors
+    val threads = remember(commentState.comments) { nestCommentThreads(commentState.comments) }
+    var imageViewer by remember { mutableStateOf<ImageViewerRequest?>(null) }
+    val openImages: (List<String>, Int) -> Unit = { urls, index -> imageViewer = ImageViewerRequest(urls, index) }
+    val sheetListState = rememberLazyListState()
+    val nearBottom by remember {
+        derivedStateOf {
+            val info = sheetListState.layoutInfo
+            val last = info.visibleItemsInfo.lastOrNull()?.index ?: -1
+            last >= info.totalItemsCount - 2
+        }
+    }
+    // 弹窗滚到底自动续拉下一页；失败后停住，页脚提供重试，避免死循环。
+    LaunchedEffect(
+        nearBottom, commentState.hasMore, commentState.loadingMore, commentState.loading,
+        commentState.error, commentState.comments.size, commentState.niceComments.size,
+    ) {
+        if (nearBottom && commentState.hasMore && !commentState.loadingMore && !commentState.loading &&
+            commentState.error == null &&
+            (commentState.comments.isNotEmpty() || commentState.niceComments.isNotEmpty())
+        ) {
+            onLoadMore()
+        }
+    }
+    // 弹窗固定占屏高约 80%（顶部留 20%）：fitContent=true 让玻璃底板跟着内容收紧，避免底部多出一截白色底板像卡片一样盖住正文。
+    val sheetHeight = (LocalConfiguration.current.screenHeightDp * 0.8f).dp - 40.dp
+
+    GlasmioBottomSheet(
+        onDismissRequest = onDismiss,
+        title = if (commentCount > 0) "评论 ($commentCount)" else "评论",
+        visible = true,
+        fitContent = true,
+    ) {
+        Column(modifier = Modifier.fillMaxWidth().height(sheetHeight)) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "新的评论在前面",
+                    fontSize = 12.sp,
+                    color = colors.secondaryContent,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    text = "写评论",
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = fishPiAccentInk(LocalFishPiDark.current),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(FishPiColors.AccentSoft)
+                        .clickable(onClick = onCompose)
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                )
+            }
+            LazyColumn(
+                state = sheetListState,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+            ) {
+                val empty = commentState.comments.isEmpty() && commentState.niceComments.isEmpty()
+                if (commentState.loading && empty) {
+                    item(key = "sheet-loading") {
+                        Box(modifier = Modifier.fillMaxWidth().padding(vertical = 24.dp), contentAlignment = Alignment.Center) {
+                            LoadingPanel(message = "正在读取评论…")
+                        }
+                    }
+                } else if (commentState.error != null && empty) {
+                    item(key = "sheet-error") {
+                        ErrorPanel(message = commentState.error, onAction = onRetry)
+                    }
+                } else if (empty) {
+                    item(key = "sheet-empty") {
+                        Text(
+                            text = "还没有评论，抢个沙发",
+                            fontSize = 13.sp,
+                            color = colors.tertiaryContent,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 24.dp),
+                        )
+                    }
+                }
+                if (commentState.niceComments.isNotEmpty()) {
+                    item(key = "sheet-nice-head") { CommentSectionTitle("优质评论") }
+                    items(commentState.niceComments, key = { "sheet-nice-${it.id}" }) { comment ->
+                        CommentItem(
+                            comment = comment,
+                            nice = true,
+                            isMine = comment.isMine,
+                            isAuthor = comment.authorUserName.isNotBlank() &&
+                                comment.authorUserName == articleAuthorUserName,
+                            onOpenUser = onOpenUser,
+                            onReplyTo = onReplyTo,
+                            onDelete = onDelete,
+                            onThank = onThank,
+                            onVote = onVote,
+                            onReaction = onReaction,
+                            onOpenImage = openImages,
+                            onOpenLink = onOpenLink,
+                        )
+                    }
+                }
+                if (threads.isNotEmpty()) {
+                    item(key = "sheet-cmt-head") { CommentSectionTitle("全部评论") }
+                }
+                items(threads, key = { "sheet-thread-${it.root.id}" }) { thread ->
+                    CommentThreadBlock(
+                        thread = thread,
+                        articleAuthorUserName = articleAuthorUserName,
+                        onOpenUser = onOpenUser,
+                        onReplyTo = onReplyTo,
+                        onDelete = onDelete,
+                        onThank = onThank,
+                        onVote = onVote,
+                        onReaction = onReaction,
+                        onOpenImage = openImages,
+                        onOpenLink = onOpenLink,
+                    )
+                }
+                item(key = "sheet-footer") {
+                    val hasAny = commentState.comments.isNotEmpty() || commentState.niceComments.isNotEmpty()
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        when {
+                            commentState.loadingMore -> Text(
+                                text = "正在加载更多…",
+                                fontSize = 13.sp,
+                                color = colors.tertiaryContent,
+                            )
+                            commentState.error != null && hasAny -> Text(
+                                text = "加载失败，点此重试",
+                                fontSize = 13.sp,
+                                color = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.clickable(onClick = onLoadMore),
+                            )
+                            !commentState.hasMore && !commentState.loading && commentState.error == null && hasAny ->
+                                ListEndHint()
+                        }
+                    }
+                }
+            }
+        }
+    }
+    imageViewer?.let { request ->
+        FishPiImageViewer(request = request, onDismiss = { imageViewer = null })
+    }
+}
+
+/**
+ * 文章分享面板：复制链接 / 直接发到聊天室（可带一句留言）。
+ * 发送时不切页、不动聊天室输入框草稿，成功关闭并给轻提示。
+ */
+@Composable
+internal fun ArticleShareSheet(
+    title: String,
+    url: String,
+    onCopyLink: () -> Unit,
+    onSendToChat: suspend (String) -> Unit,
+    onSent: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val colors = GlasmioTheme.colors
+    val scope = rememberCoroutineScope()
+    var toChat by remember { mutableStateOf(false) }
+    var message by remember { mutableStateOf("") }
+    var sending by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    val displayTitle = title.ifBlank { "无标题文章" }
+
+    GlasmioBottomSheet(
+        onDismissRequest = { if (!sending) onDismiss() },
+        title = if (toChat) "分享到聊天室" else "分享文章",
+        visible = true,
+        fitContent = true,
+    ) {
+        if (!toChat) {
+            Column(modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
+                Text(
+                    text = displayTitle,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = colors.content,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp),
+                )
+                GlasmioGroupedList(framed = false) {
+                    GlasmioListRow(
+                        title = "复制链接",
+                        subtitle = url,
+                        leading = { SheetMenuIcon("link") },
+                        showTopSeparator = false,
+                        onClick = {
+                            onCopyLink()
+                            onDismiss()
+                        },
+                    )
+                    GlasmioListRow(
+                        title = "分享到聊天室",
+                        subtitle = "直接发到聊天室，可以带上一句话",
+                        leading = { SheetMenuIcon("paperplane") },
+                        onClick = { toChat = true },
+                    )
+                }
+            }
+        } else {
+            Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(colors.systemGray5.copy(alpha = 0.55f))
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                ) {
+                    Text(
+                        text = displayTitle,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = colors.content,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = url,
+                        fontSize = 11.sp,
+                        color = colors.tertiaryContent,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Spacer(Modifier.height(12.dp))
+                PlainTextField(
+                    value = message,
+                    onValueChange = {
+                        message = it
+                        error = null
+                    },
+                    placeholder = "说点什么…（可选）",
+                    enabled = !sending,
+                    singleLine = false,
+                    minLines = 2,
+                    maxLines = 4,
+                    autoFocus = true,
+                    autoFocusDelayMs = 320L,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 96.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(colors.systemGray5)
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                )
+                error?.let { message0 ->
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = message0,
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+                Spacer(Modifier.height(12.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "取消",
+                        fontSize = 14.sp,
+                        color = colors.secondaryContent,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(colors.systemGray5)
+                            .clickable(enabled = !sending) {
+                                toChat = false
+                                error = null
+                            }
+                            .padding(horizontal = 18.dp, vertical = 9.dp),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    PlainPillButton(
+                        text = if (sending) "发送中…" else "发送",
+                        enabled = !sending,
+                        onClick = {
+                            val safeTitle = title.ifBlank { "文章" }
+                                .replace('[', '【')
+                                .replace(']', '】')
+                            val link = "[$safeTitle]($url)"
+                            val content = message.trim().let {
+                                if (it.isBlank()) link else "$it\n\n$link"
+                            }
+                            sending = true
+                            error = null
+                            scope.launch {
+                                val result = runCatching { onSendToChat(content) }
+                                sending = false
+                                result.onSuccess { onSent() }
+                                    .onFailure { err ->
+                                        error = err.message?.takeIf { it.isNotBlank() }
+                                            ?: "发送失败，请稍后重试"
+                                    }
+                            }
+                        },
+                    )
+                }
+            }
+        }
+    }
 }

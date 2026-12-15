@@ -60,6 +60,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -73,6 +74,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
@@ -82,8 +84,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import com.fishpix.app.AppContainer
 import com.fishpix.app.BuildConfig
@@ -125,11 +131,13 @@ import com.fishpix.app.state.NotificationUiState
 import com.fishpix.app.state.NotificationViewModel
 import com.fishpix.app.state.ProfileUiState
 import com.fishpix.app.state.ProfileViewModel
+import com.fishpix.app.state.RefreshFeedback
 import com.fishpix.app.state.ShellUiState
 import com.fishpix.app.state.ShellViewModel
 import com.fishpix.app.state.UserProfileUiState
 import com.fishpix.app.state.UserProfileViewModel
 import com.fishpix.app.state.UserSection
+import coil.compose.AsyncImage
 import io.github.neoruaa.glasmio.core.GlasmioTheme
 import io.github.neoruaa.glasmio.core.systemGray5
 import io.github.neoruaa.glasmio.glass.GlasmioBackdropHost
@@ -318,8 +326,6 @@ fun FishPiApp(
     var topicEditVisible by remember { mutableStateOf(false) }
     var phraseManagerVisible by remember { mutableStateOf(false) }
     var lastTopicRevision by remember { mutableStateOf(0L) }
-    // 文章详情滚动到正文标题离开顶栏后，把标题搬到顶栏上。
-    var detailTitleVisible by remember { mutableStateOf(false) }
 
     // ── P0-2 长按消息菜单 / P0-3 红包 ──
     var messageActionTarget by remember { mutableStateOf<MessageMenuTarget?>(null) }
@@ -334,6 +340,8 @@ fun FishPiApp(
 
     // ── P0-4 评论输入弹层 / P0-5 表态选择 ──
     var commentInputVisible by remember { mutableStateOf(false) }
+    // 独立评论弹层：「看评论」打开，关闭后正文位置不动。
+    var commentsOverlayVisible by remember { mutableStateOf(false) }
     /** 表态选择目标：null=文章本身；非空=对应评论。空串哨兵不行，用可空区分。 */
     var commentReactionTarget by remember { mutableStateOf<Comment?>(null) }
     var reactionPickerVisible by remember { mutableStateOf(false) }
@@ -371,6 +379,11 @@ fun FishPiApp(
     var pendingExternalUrl by remember { mutableStateOf<String?>(null) }
     // 评论发布成功（posting true→false 且无错误）自动关输入弹层。
     var commentPostingWas by remember { mutableStateOf(false) }
+    // 各页面刷新结果统一借轻提示展示：已刷新 / 刷新失败：原因。
+    LaunchedEffect(Unit) {
+        RefreshFeedback.hints.collect { copiedHint = it }
+    }
+
     // P1：签到 / 领奖结果借「已复制」同款轻提示展示。
     LaunchedEffect(profileState.checkinMessage) {
         profileState.checkinMessage?.let { message ->
@@ -385,6 +398,21 @@ fun FishPiApp(
             lastTopicRevision = chatState.topicRevision
             if (topicEditVisible) topicEditVisible = false
         }
+    }
+
+    // 表情快照跟随登录账号：退出或切号先清空内存与磁盘，避免串号。
+    LaunchedEffect(authState.isLoggedIn, authState.userName) {
+        emojiViewModel.onSessionChanged(authState.isLoggedIn, authState.userName)
+    }
+
+    // 亮屏 / 切回前台：通知聊天室连接立刻探活或跳过退避重连。
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) chatViewModel.onAppForeground()
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     LaunchedEffect(Unit) {
@@ -417,7 +445,6 @@ fun FishPiApp(
         }
     }
     LaunchedEffect(detailOpen) {
-        if (!detailOpen) detailTitleVisible = false
         if (detailOpen) detailCapsuleVisible = true
     }
     // ── P0-4 / P0-5：详情打开时绑定评论与互动，关闭时清空评论状态 ──
@@ -427,6 +454,7 @@ fun FishPiApp(
             commentViewModel.open(id)
             interactionViewModel.bind(id, articleState.detail?.interactions)
         } else {
+            commentsOverlayVisible = false
             commentViewModel.close()
         }
     }
@@ -444,18 +472,19 @@ fun FishPiApp(
     LaunchedEffect(shellState.breezemoonVisible) {
         if (shellState.breezemoonVisible) breezemoonViewModel.load()
     }
-    // ── P0-6：发帖页每次打开都是干净草稿（草稿只在输入时落盘） ──
+    // ── P0-6：发帖页每次打开都是干净草稿；从草稿/编辑进入时保留已装好的状态 ──
     LaunchedEffect(shellState.composerVisible) {
-        if (shellState.composerVisible) composerViewModel.reset()
+        if (shellState.composerVisible) composerViewModel.resetIfNeeded()
     }
     // ── P0-7：个人页资料加载完就查一次关注状态 ──
     LaunchedEffect(userProfileState.profile?.id) {
         userProfileState.profile?.id?.takeIf { it.isNotBlank() }?.let { followViewModel.queryState(it) }
     }
     // 评论发布成功（posting true→false 且无错误）自动关输入弹层。
-    LaunchedEffect(commentState.posting, commentState.error) {
-        if (commentPostingWas && !commentState.posting && commentState.error == null) {
+    LaunchedEffect(commentState.posting, commentState.postError) {
+        if (commentPostingWas && !commentState.posting && commentState.postError == null) {
             commentInputVisible = false
+            commentViewModel.clearError()
         }
         commentPostingWas = commentState.posting
     }
@@ -872,6 +901,20 @@ fun FishPiApp(
                             onOpenArticle = openArticle,
                             onOpenUser = openUser,
                             onRetry = { myContentViewModel.open(myContentState.section ?: return@MyContentScreen, force = true) },
+                            onLoadMore = { myContentViewModel.loadMore() },
+                            onOpenDraft = { draft ->
+                                // 拉草稿详情 → 装进发帖页 → 打开继续编辑 / 保存草稿。
+                                appScope.launch {
+                                    runCatching {
+                                        container.myContentRepository.loadDraftDetail(draft.id)
+                                    }.onSuccess { detail ->
+                                        composerViewModel.startDraft(detail)
+                                        shellViewModel.setComposerVisible(true)
+                                    }.onFailure { err ->
+                                        copiedHint = err.message?.takeIf { it.isNotBlank() } ?: "读取草稿失败"
+                                    }
+                                }
+                            },
                             modifier = Modifier.fillMaxSize().background(fishPiBackdropColor()),
                         )
                     }
@@ -967,10 +1010,8 @@ fun FishPiApp(
                             commentState = commentState,
                             interactionState = interactionState,
                             contentPadding = PaddingValues(top = top, bottom = bottom),
-                            topBarInset = insets.statusBar + TopBarBandHeight,
                             onBack = { articleViewModel.closeDetail() },
                             onRetry = { articleState.selectedArticleId?.let { openArticle(it) } },
-                            onTitleVisible = { detailTitleVisible = it },
                             onOpenUser = openUser,
                             onLoadMoreComments = { commentViewModel.loadMore() },
                             onOpenCommentInput = {
@@ -1027,7 +1068,6 @@ fun FishPiApp(
                     myContentState = myContentState,
                     detailOpen = detailOpen,
                     detailChrome = effectiveDetailChrome,
-                    detailTitleVisible = detailTitleVisible,
                     profileCoveringDetail = profileCoveringDetail,
                     onProfileAboveDetailChange = { profileAboveDetail = it },
                     tabsVisible = tabsVisible,
@@ -1074,8 +1114,8 @@ fun FishPiApp(
                     interactionViewModel = interactionViewModel,
                     interactionState = interactionState,
                     onCommentJump = {
-                        // 评论 = 只滚到评论区，不弹输入框。
-                        commentsJumpTick++
+                        // 看评论 = 单独弹出评论列表，不把正文滚走。
+                        commentsOverlayVisible = true
                     },
                     onCommentCompose = {
                         commentViewModel.setReplyTo(null)
@@ -1137,7 +1177,7 @@ fun FishPiApp(
                         sampledAt = chatState.onlineSampledAt,
                         complete = chatState.onlineComplete,
                         connection = chatState.connection,
-                        onRefresh = { chatViewModel.refreshAll() },
+                        onRefresh = { chatViewModel.refreshAll(notify = true) },
                         onDismiss = { shellViewModel.setOnlineSheetVisible(false) },
                         onOpenUser = openUser,
                     )
@@ -1274,6 +1314,34 @@ fun FishPiApp(
                     }
                 }
 
+                // ── 独立评论弹层：看完关掉继续读正文 ──
+                if (commentsOverlayVisible && detailOpen) {
+                    ArticleCommentsSheet(
+                        commentState = commentState,
+                        articleAuthorUserName = articleState.detail?.summary?.authorUserName.orEmpty(),
+                        commentCount = articleState.detail?.summary?.commentCount ?: 0,
+                        onDismiss = { commentsOverlayVisible = false },
+                        onLoadMore = { commentViewModel.loadMore() },
+                        onRetry = { articleState.selectedArticleId?.let { commentViewModel.open(it, force = true) } },
+                        onOpenUser = openUser,
+                        onCompose = {
+                            commentsOverlayVisible = false
+                            commentViewModel.setReplyTo(null)
+                            commentInputVisible = true
+                        },
+                        onReplyTo = { comment ->
+                            commentsOverlayVisible = false
+                            commentViewModel.setReplyTo(comment)
+                            commentInputVisible = true
+                        },
+                        onDelete = { comment -> commentViewModel.deleteComment(comment.id) },
+                        onThank = { commentViewModel.thankComment(it) },
+                        onVote = { commentViewModel.toggleVote(it) },
+                        onReaction = { comment, _ -> commentReactionTarget = comment },
+                        onOpenLink = { handleContentLink(it) },
+                    )
+                }
+
                 // ── P0-4 评论输入弹层：回复目标由 commentState.replyTo 驱动 ──
                 // 图片 / 表情对齐 UniApp detail.vue：插 Markdown 进正文；图传完自动发。
                 if (commentInputVisible) {
@@ -1282,7 +1350,7 @@ fun FishPiApp(
                         posting = commentState.posting,
                         uploadingImage = commentState.uploadingImage,
                         anonymous = commentState.anonymous,
-                        error = commentState.error,
+                        error = commentState.postError,
                         emojiState = emojiState,
                         onAnonymousChange = { commentViewModel.setAnonymous(it) },
                         onCancelReply = { commentViewModel.setReplyTo(null) },
@@ -1591,6 +1659,7 @@ private fun ShellContent(
                 onHistoryModeChange = onChatHistoryModeChange,
                 onUnseenCountChange = onChatUnseenChange,
                 scrollToBottomToken = chatScrollToBottomToken,
+                onDismissConnectionHint = { chatViewModel.dismissConnectionHint() },
                 // 相邻页会被保留，隐藏时必须关掉聊天室里的无限动画（唱片旋转），
                 // 否则它一直在请求窗口重绘，别的 tab 也跟着掉帧。
                 isActive = shellState.tab == AppTab.Chat,
@@ -1654,7 +1723,7 @@ private fun ShellContent(
                     contentPadding = contentPadding,
                     listContentPadding = listContentPadding,
                     onLogin = onShowLogin,
-                    onRefresh = { conversationViewModel.refreshConversations() },
+                    onRefresh = { conversationViewModel.refreshConversations(notify = true) },
                     onOpenConversation = { conversationViewModel.openConversation(it) },
                     onCloseConversation = { conversationViewModel.closeConversation() },
                     onSend = { conversationViewModel.send(it) },
@@ -1703,7 +1772,7 @@ private fun ShellContent(
                 state = profileState,
                 contentPadding = contentPadding,
                 onLogin = onShowLogin,
-                onRefresh = { profileViewModel.load() },
+                onRefresh = { profileViewModel.load(notify = true) },
                 onOpenMine = onOpenMine,
                 onOpenMySection = { section -> shellViewModel.openMySection(section) },
                 onClaimReward = { profileViewModel.claimYesterdayReward() },
@@ -1732,7 +1801,6 @@ private fun ShellGlassOverlay(
     detailOpen: Boolean,
     /** 顶栏/底栏立刻切到详情态（含 opening），避免右上角按钮先右闪再消失。 */
     detailChrome: Boolean = detailOpen,
-    detailTitleVisible: Boolean,
     /** 详情内打开的个人页盖在上面时，关掉详情胶囊等。 */
     profileCoveringDetail: Boolean = false,
     onProfileAboveDetailChange: (Boolean) -> Unit = {},
@@ -1822,6 +1890,11 @@ private fun ShellGlassOverlay(
     // 相册：系统照片选择器，不用任何存储权限。
     // 拍照：系统相机 + FileProvider 临时文件，同样不需要 CAMERA 权限（相机是另一个应用）。
     val context = LocalContext.current
+    var shareArticleVisible by remember { mutableStateOf(false) }
+    val clipboardManager = LocalClipboardManager.current
+    LaunchedEffect(detailOpen) {
+        if (!detailOpen) shareArticleVisible = false
+    }
     // 面板展开时返回键先收面板：它是聊天页里最上一层的东西，比切 tab 优先。
     BackHandler(enabled = composerPanel != ComposerPanel.None) {
         onTogglePanel(ComposerPanel.None)
@@ -1857,14 +1930,8 @@ private fun ShellGlassOverlay(
         !subPageOpen && !detailChrome
 
     val title = when {
-        // 详情在最上层，标题与返回钮都优先归它。
-        showDetailBack -> if (detailTitleVisible) {
-            com.fishpix.app.data.EmojiShortcodes.displayTitle(
-                articleState.detail?.summary?.title.orEmpty(),
-            )
-        } else {
-            ""
-        }
+        // 详情页不再显示顶栏标题（顶部只留返回 / 分享圆钮）。
+        showDetailBack -> ""
         // 别人的个人页 / 我的内容列表：整页只有一条返回栏，标题居中。
         viewingUser != null -> userProfileState.profile?.displayName?.takeIf { it.isNotBlank() }
             ?: viewingUser
@@ -1901,23 +1968,27 @@ private fun ShellGlassOverlay(
 
     Box(modifier = Modifier.fillMaxSize()) {
         // 顶栏玻璃带：从屏幕最顶端（y=0）开始，状态栏也在模糊范围内。
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(
-                    insets.statusBar + TopBarBandHeight +
-                        (if (tabsVisible) PinnedTabsHeight else 0.dp) +
-                        (if (searchVisible) SearchFieldHeight else 0.dp) + TopBarFadeZone
-                )
-                .progressiveBlurBackdrop(
-                    backdrop = backdrop,
-                    active = true,
-                    alpha = { 1f },
-                    maxRadius = 26.dp,
-                ),
-        )
+        // 文章详情不铺顶栏玻璃带：改成左右两颗悬浮圆钮，正文可以直接滑到按钮底下。
+        if (!showDetailBack) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(
+                        insets.statusBar + TopBarBandHeight +
+                            (if (tabsVisible) PinnedTabsHeight else 0.dp) +
+                            (if (searchVisible) SearchFieldHeight else 0.dp) + TopBarFadeZone
+                    )
+                    .progressiveBlurBackdrop(
+                        backdrop = backdrop,
+                        active = true,
+                        alpha = { 1f },
+                        maxRadius = 26.dp,
+                    ),
+            )
+        }
 
         Column(modifier = Modifier.fillMaxWidth()) {
+            if (!showDetailBack) {
             Box(modifier = Modifier.fillMaxWidth()) {
                 GlasmioTopBar(
                     title = title,
@@ -2070,39 +2141,41 @@ private fun ShellGlassOverlay(
                             Spacer(Modifier.size(44.dp))
                         } else if (viewingUser != null) {
                             // 他人主页：右上角只留刷新，关注 / 私信改到页面右下角，避免顶栏挤歪标题。
-                            GlasmioIconButton(
+                            RefreshIconButton(
+                                key = RefreshFeedback.KEY_USER,
+                                contentDescription = "刷新",
                                 onClick = {
                                     userProfileViewModel.loadSection(
                                         userProfileState.section,
                                         force = true,
+                                        notify = true,
                                     )
                                 },
-                            ) {
-                                SfIcon(
-                                    systemName = "arrow.clockwise",
-                                    contentDescription = "刷新",
-                                    size = 18.dp,
-                                )
-                            }
+                            )
                         } else if (subPageOpen) {
                             // 其它子页：右侧留一颗刷新。
-                            GlasmioIconButton(
+                            val subRefreshKey = when {
+                                viewingMine != null -> RefreshFeedback.KEY_MY_CONTENT
+                                viewingMySection != null -> RefreshFeedback.KEY_MY_SECTION
+                                else -> RefreshFeedback.KEY_BREEZEMOON
+                            }
+                            RefreshIconButton(
+                                key = subRefreshKey,
+                                contentDescription = "刷新",
                                 onClick = {
                                     if (viewingMine != null) {
-                                        myContentViewModel.open(viewingMine, force = true)
+                                        myContentViewModel.open(viewingMine, force = true, notify = true)
                                     } else if (viewingMySection != null) {
-                                        profileViewModel.loadMySection(viewingMySection, force = true)
+                                        profileViewModel.loadMySection(
+                                            viewingMySection,
+                                            force = true,
+                                            notify = true,
+                                        )
                                     } else if (shellState.breezemoonVisible) {
-                                        breezemoonViewModel?.load(force = true)
+                                        breezemoonViewModel?.load(force = true, notify = true)
                                     }
                                 },
-                            ) {
-                                SfIcon(
-                                    systemName = "arrow.clockwise",
-                                    contentDescription = "刷新",
-                                    size = 18.dp,
-                                )
-                            }
+                            )
                         } else if (!showDetailBack) {
                             when (shellState.tab) {
                                 AppTab.Chat -> {
@@ -2118,15 +2191,11 @@ private fun ShellGlassOverlay(
                                     }
                                     // 未登录时刷新没有意义，还容易让人以为「连上了」。
                                     if (!chatState.requiresLogin) {
-                                        GlasmioIconButton(
-                                            onClick = { chatViewModel.refreshAll() },
-                                        ) {
-                                            SfIcon(
-                                                systemName = "arrow.clockwise",
-                                                contentDescription = "刷新聊天室",
-                                                size = 18.dp,
-                                            )
-                                        }
+                                        RefreshIconButton(
+                                            key = RefreshFeedback.KEY_CHAT,
+                                            contentDescription = "刷新聊天室",
+                                            onClick = { chatViewModel.refreshAll(notify = true) },
+                                        )
                                     }
                                 }
                                 AppTab.Articles -> {
@@ -2137,20 +2206,17 @@ private fun ShellGlassOverlay(
                                             size = 18.dp,
                                         )
                                     }
-                                    GlasmioIconButton(
+                                    RefreshIconButton(
+                                        key = RefreshFeedback.KEY_ARTICLES,
+                                        contentDescription = "重新加载",
                                         onClick = {
                                             articleViewModel.loadArticles(
                                                 articleState.type,
                                                 force = true,
+                                                notify = true,
                                             )
                                         },
-                                    ) {
-                                        SfIcon(
-                                            systemName = "arrow.clockwise",
-                                            contentDescription = "重新加载",
-                                            size = 18.dp,
-                                        )
-                                    }
+                                    )
                                 }
                                 AppTab.Messages -> {
                                     if (conversationState.activePeerId == null) {
@@ -2176,15 +2242,13 @@ private fun ShellGlassOverlay(
                                                 )
                                             }
                                         }
-                                        GlasmioIconButton(
-                                            onClick = { conversationViewModel?.refreshConversations() },
-                                        ) {
-                                            SfIcon(
-                                                systemName = "arrow.clockwise",
-                                                contentDescription = "刷新会话",
-                                                size = 18.dp,
-                                            )
-                                        }
+                                        RefreshIconButton(
+                                            key = RefreshFeedback.KEY_CONVERSATIONS,
+                                            contentDescription = "刷新会话",
+                                            onClick = {
+                                                conversationViewModel?.refreshConversations(notify = true)
+                                            },
+                                        )
                                     }
                                     // 详情页实时靠 WS，右上角刷新多余，不放。
                                 }
@@ -2200,20 +2264,17 @@ private fun ShellGlassOverlay(
                                             )
                                         }
                                     }
-                                    GlasmioIconButton(
+                                    RefreshIconButton(
+                                        key = RefreshFeedback.KEY_NOTIFICATIONS,
+                                        contentDescription = "重新同步",
                                         onClick = {
                                             notificationViewModel.load(
                                                 notificationState.category,
                                                 force = true,
+                                                notify = true,
                                             )
                                         },
-                                    ) {
-                                        SfIcon(
-                                            systemName = "arrow.clockwise",
-                                            contentDescription = "重新同步",
-                                            size = 18.dp,
-                                        )
-                                    }
+                                    )
                                 }
                                 AppTab.Profile -> {
                                     GlasmioIconButton(onClick = { shellViewModel.openSettings() }) {
@@ -2223,13 +2284,11 @@ private fun ShellGlassOverlay(
                                             size = 18.dp,
                                         )
                                     }
-                                    GlasmioIconButton(onClick = { profileViewModel.load() }) {
-                                        SfIcon(
-                                            systemName = "arrow.clockwise",
-                                            contentDescription = "刷新资料",
-                                            size = 18.dp,
-                                        )
-                                    }
+                                    RefreshIconButton(
+                                        key = RefreshFeedback.KEY_PROFILE,
+                                        contentDescription = "刷新资料",
+                                        onClick = { profileViewModel.load(notify = true) },
+                                    )
                                 }
                             }
                         }
@@ -2280,6 +2339,7 @@ private fun ShellGlassOverlay(
                     }
                 }
             }
+            }
 
             // 分类栏固定在顶栏玻璃带里：列表滚动时它不动，页面可左右滑动切换。
             if (tabsVisible) {
@@ -2327,6 +2387,69 @@ private fun ShellGlassOverlay(
                         },
                     )
                 }
+            }
+        }
+
+        // 文章详情顶部：只留左返回 / 右分享两颗悬浮玻璃圆钮，无玻璃带、无标题。
+        if (showDetailBack) {
+            Row(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .statusBarsPadding()
+                    .padding(horizontal = 14.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                GlasmioIconButton(
+                    onClick = { articleViewModel.closeDetail() },
+                    backdrop = backdrop,
+                    size = 42.dp,
+                ) {
+                    SfIcon(
+                        systemName = "chevron.left",
+                        contentDescription = "返回",
+                        size = 18.dp,
+                    )
+                }
+                GlasmioIconButton(
+                    onClick = {
+                        if (articleState.detail?.summary != null) {
+                            shareArticleVisible = true
+                        } else {
+                            onFlashMessage("文章还在加载，请稍候")
+                        }
+                    },
+                    backdrop = backdrop,
+                    size = 42.dp,
+                ) {
+                    SfIcon(
+                        systemName = "square.and.arrow.up",
+                        contentDescription = "分享文章",
+                        size = 18.dp,
+                    )
+                }
+            }
+        }
+
+        if (shareArticleVisible && detailOpen) {
+            val summary = articleState.detail?.summary
+            if (summary != null) {
+                val url = "https://fishpi.cn/article/${summary.id}"
+                ArticleShareSheet(
+                    title = summary.title,
+                    url = url,
+                    onCopyLink = {
+                        clipboardManager.setText(AnnotatedString(url))
+                        onFlashMessage("链接已复制")
+                    },
+                    onSendToChat = { content -> chatViewModel.shareArticleToChat(content) },
+                    onSent = {
+                        shareArticleVisible = false
+                        onFlashMessage("已发送到聊天室")
+                    },
+                    onDismiss = { shareArticleVisible = false },
+                )
             }
         }
 
@@ -2480,7 +2603,7 @@ private fun ShellGlassOverlay(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(end = 18.dp, bottom = 10.dp),
+                        .padding(end = 18.dp, bottom = 28.dp),
                     contentAlignment = Alignment.CenterEnd,
                 ) {
                     GlasmioIconButton(
@@ -2616,7 +2739,7 @@ private fun ShellGlassOverlay(
                                 color = if (composerSubmitting) {
                                     GlasmioTheme.colors.tertiaryContent
                                 } else {
-                                    FishPiColors.AccentInk
+                                    FishPiColors.OnAccent
                                 },
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(18.dp))
@@ -2665,7 +2788,7 @@ private fun ShellGlassOverlay(
                                 } else {
                                     "hand.thumbsup"
                                 },
-                                tint = if (interactionState.vote == "up") FishPiColors.Accent else null,
+                                tint = if (interactionState.vote == "up") fishPiAccentInk(LocalFishPiDark.current) else null,
                                 label = "点赞",
                                 contentDescription = "点赞文章",
                                 onClick = { interactionViewModel.toggleVote() },
@@ -2684,7 +2807,7 @@ private fun ShellGlassOverlay(
                             )
                             DetailCapsuleAction(
                                 icon = if (interactionState.thanked) "heart.fill" else "heart",
-                                tint = if (interactionState.thanked) FishPiColors.Accent else null,
+                                tint = if (interactionState.thanked) fishPiAccentInk(LocalFishPiDark.current) else null,
                                 label = "感谢",
                                 contentDescription = "感谢文章",
                                 onClick = onThankArticleRequest,
@@ -2875,10 +2998,9 @@ private fun ChatComposer(
                 quotedMessage != null -> {
                     val name = quotedMessage.authorName.ifBlank { quotedMessage.authorUserName }
                         .ifBlank { "匿名" }
-                    val preview = quotedMessage.content
-                        .replace(Regex("\\s+"), " ")
-                        .trim()
-                        .take(48)
+                    val preview = remember(quotedMessage.content) {
+                        parseQuotePreview(quotedMessage.content)
+                    }
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -2889,21 +3011,40 @@ private fun ChatComposer(
                             text = "引用 @$name",
                             style = MaterialTheme.typography.labelSmall,
                             fontSize = 11.sp,
-                            color = colors.accent,
+                            color = fishPiAccentInk(LocalFishPiDark.current),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.padding(end = 8.dp),
                         )
-                        if (preview.isNotBlank()) {
-                            Text(
-                                text = preview,
-                                style = MaterialTheme.typography.bodySmall,
-                                fontSize = 12.sp,
-                                color = colors.secondaryContent,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
+                        if (preview.text.isNotBlank() || preview.images.isNotEmpty()) {
+                            Row(
                                 modifier = Modifier.weight(1f),
-                            )
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                preview.images.forEach { url ->
+                                    AsyncImage(
+                                        model = url,
+                                        contentDescription = "引用图片",
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier
+                                            .size(24.dp)
+                                            .clip(RoundedCornerShape(4.dp))
+                                            .background(colors.systemGray5),
+                                    )
+                                }
+                                if (preview.text.isNotBlank()) {
+                                    Text(
+                                        text = preview.text,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontSize = 12.sp,
+                                        color = colors.secondaryContent,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
+                            }
                         } else {
                             Spacer(Modifier.weight(1f))
                         }
@@ -2926,7 +3067,7 @@ private fun ChatComposer(
                             text = "引用话题",
                             style = MaterialTheme.typography.labelSmall,
                             fontSize = 11.sp,
-                            color = colors.accent,
+                            color = fishPiAccentInk(LocalFishPiDark.current),
                             modifier = Modifier.padding(end = 8.dp),
                         )
                         Text(
@@ -3060,8 +3201,11 @@ private fun CommentInputSheet(
     val colors = GlasmioTheme.colors
     val keyboard = LocalSoftwareKeyboardController.current
     val scope = rememberCoroutineScope()
-    var draft by remember(replyTo?.id) { mutableStateOf("") }
+    // 不按 replyTo.id 重置：点「取消回复」或换回复对象时已写的内容不能被清掉。
+    var draft by remember { mutableStateOf("") }
     var showEmoji by remember { mutableStateOf(false) }
+    // 收起表情面板时递增，让输入框重新拿焦点并把键盘弹回来。
+    var refocusToken by remember { mutableIntStateOf(0) }
     val busy = posting || uploadingImage
 
     fun submit(text: String = draft) {
@@ -3118,7 +3262,7 @@ private fun CommentInputSheet(
                     Text(
                         text = "取消",
                         fontSize = 12.sp,
-                        color = colors.accent,
+                        color = fishPiAccentInk(LocalFishPiDark.current),
                         modifier = Modifier
                             .clickable(onClick = onCancelReply)
                             .padding(start = 8.dp),
@@ -3138,6 +3282,8 @@ private fun CommentInputSheet(
                 minLines = 4,
                 maxLines = 12,
                 autoFocus = true,
+                autoFocusDelayMs = 320L,
+                refocusToken = refocusToken,
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Default),
                 onFocus = { if (showEmoji) showEmoji = false },
                 modifier = Modifier
@@ -3185,6 +3331,8 @@ private fun CommentInputSheet(
                         .clickable(enabled = !busy) {
                             if (showEmoji) {
                                 showEmoji = false
+                                // 收起表情后把焦点还给输入框，键盘跟着回来（否则点输入框无反应）。
+                                refocusToken++
                             } else {
                                 keyboard?.hide()
                                 onEnsureEmoji()
@@ -3197,13 +3345,13 @@ private fun CommentInputSheet(
                         systemName = "face.smiling",
                         contentDescription = "表情",
                         size = 18.dp,
-                        tint = if (showEmoji) FishPiColors.AccentInk else colors.secondaryContent,
+                        tint = if (showEmoji) fishPiAccentInk(LocalFishPiDark.current) else colors.secondaryContent,
                     )
                 }
                 Text(
                     text = if (anonymous) "匿名 · 开" else "匿名 · 关",
                     fontSize = 12.sp,
-                    color = if (anonymous) FishPiColors.AccentInk else colors.secondaryContent,
+                    color = if (anonymous) fishPiAccentInk(LocalFishPiDark.current) else colors.secondaryContent,
                     modifier = Modifier
                         .clip(RoundedCornerShape(14.dp))
                         .background(
@@ -3346,4 +3494,32 @@ private fun DetailCapsuleAction(
             )
         }
     }
+}
+
+
+private data class QuotePreviewParts(val images: List<String>, val text: String)
+
+/** 输入框上方的引用条：图片消息显示缩略图，其余 Markdown 剥成纯文字摘要。 */
+private fun parseQuotePreview(content: String): QuotePreviewParts {
+    val normalized = com.fishpix.app.data.EmojiShortcodes.expandImageShortcodes(
+        normalizeRichText(content)
+    )
+    val imagePattern = Regex("""!\[[^\]]*]\(([^)\s]+)\)""")
+    val images = imagePattern.findAll(normalized)
+        .map { absoluteUrl(it.groupValues[1]) }
+        .filter { it.isNotBlank() }
+        .distinct()
+        .take(2)
+        .toList()
+    val text = normalized
+        .replace(Regex("""(?m)^(?:#{1,6}\s+)?引用\s+@.*$"""), "")
+        .replace(Regex("""(?m)^>\s?"""), "")
+        .replace(imagePattern, "")
+        .replace(Regex("""\[([^\]]*)]\([^)]*\)"""), "$1")
+        .replace(Regex("""<[^>]*>"""), "")
+        .replace(Regex("""[#*_`~]+"""), " ")
+        .replace(Regex("""\s+"""), " ")
+        .trim()
+        .take(48)
+    return QuotePreviewParts(images = images, text = text)
 }

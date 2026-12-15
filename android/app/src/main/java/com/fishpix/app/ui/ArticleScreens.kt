@@ -322,7 +322,7 @@ private fun ArticleFeedItem(
                 text = if (article.stick.permanent) "长期置顶" else "置顶",
                 fontSize = 11.sp,
                 fontWeight = FontWeight.SemiBold,
-                color = FishPiColors.AccentInk,
+                color = FishPiColors.OnAccent,
                 modifier = Modifier
                     .align(Alignment.TopEnd)
                     .background(

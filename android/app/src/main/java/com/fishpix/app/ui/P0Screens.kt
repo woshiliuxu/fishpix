@@ -49,6 +49,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
@@ -992,6 +993,46 @@ fun ArticleComposerScreen(
                 }
             }
         }
+        // ── 打赏区：打赏积分 + 打赏正文（付费内容）──
+        item {
+            Spacer(Modifier.height(12.dp))
+            ComposerCard {
+                Text(
+                    text = "打赏设置",
+                    fontSize = 12.sp,
+                    color = colors.secondaryContent,
+                    modifier = Modifier.padding(start = 2.dp, bottom = 8.dp),
+                )
+                CompositionRow(
+                    label = "打赏积分",
+                    hint = "大于 0 才开启打赏",
+                ) {
+                    FilledField(
+                        value = state.rewardPoint,
+                        onValueChange = { v ->
+                            onUpdate { it.copy(rewardPoint = v.filter { c -> c.isDigit() }.take(6)) }
+                        },
+                        placeholder = "例如 10，留空关闭打赏",
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    )
+                }
+                Spacer(Modifier.height(12.dp))
+                CompositionRow(
+                    label = "打赏正文",
+                    hint = "开启后付费可见，至少 4 字",
+                ) {
+                    FilledField(
+                        value = state.rewardContent,
+                        onValueChange = { v -> onUpdate { it.copy(rewardContent = v.take(102400)) } },
+                        placeholder = "写给打赏读者的补充内容…",
+                        singleLine = false,
+                        maxLines = 12,
+                        minHeight = 96.dp,
+                    )
+                }
+            }
+        }
         // ── 开关 ──
         item {
             Spacer(Modifier.height(12.dp))
@@ -1143,7 +1184,7 @@ private fun ComposerMarkdownToolbar(
             text = if (preview) "编辑" else "预览",
             fontSize = 13.sp,
             fontWeight = FontWeight.SemiBold,
-            color = colors.accent,
+            color = fishPiAccentInk(LocalFishPiDark.current),
             modifier = Modifier
                 .clip(RoundedCornerShape(12.dp))
                 .clickable(onClick = onTogglePreview)
@@ -1226,6 +1267,8 @@ private fun FilledField(
     singleLine: Boolean,
     maxLines: Int = 1,
     modifier: Modifier = Modifier,
+    keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
+    minHeight: androidx.compose.ui.unit.Dp = 200.dp,
 ) {
     val colors = GlasmioTheme.colors
     Box(
@@ -1243,8 +1286,9 @@ private fun FilledField(
             placeholder = placeholder,
             singleLine = singleLine,
             maxLines = maxLines,
+            keyboardOptions = keyboardOptions,
             modifier = Modifier.fillMaxWidth().let {
-                if (!singleLine) it.heightIn(min = 200.dp) else it
+                if (!singleLine) it.heightIn(min = minHeight) else it
             },
         )
     }
@@ -1387,8 +1431,8 @@ fun BreezemoonScreen(
                     state.loadingMore -> item { LoadingPanel(message = "加载中…") }
                     !state.hasMore -> item { ListEndHint() }
                 }
-                // 玻璃层右下角发布圆钮占位。
-                item { Spacer(Modifier.height(72.dp)) }
+                // 玻璃层右下角发布圆钮占位（底距 28 + 钮高 52 + 余量）。
+                item { Spacer(Modifier.height(90.dp)) }
             }
         }
         // 发布钮画在玻璃层（ShellGlassOverlay），采样层不能放 Glass 控件。
@@ -1514,7 +1558,7 @@ fun RegisterScreen(
                 Text(
                     text = "‹ 返回登录",
                     fontSize = 13.sp,
-                    color = if (LocalFishPiDark.current) FishPiColors.AccentDark else FishPiColors.AccentInk,
+                    color = fishPiAccentInk(LocalFishPiDark.current),
                     modifier = Modifier
                         .clip(RoundedCornerShape(10.dp))
                         .clickable(onClick = onDone)

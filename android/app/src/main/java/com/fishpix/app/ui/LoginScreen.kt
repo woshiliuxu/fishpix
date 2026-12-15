@@ -316,7 +316,7 @@ fun LoginScreen(
                 style = MaterialTheme.typography.labelSmall,
                 fontSize = 12.5.sp,
                 lineHeight = 18.sp,
-                color = if (state.mfaRequired) FishPiColors.AccentInk else colors.tertiaryContent,
+                color = if (state.mfaRequired) fishPiAccentInk(LocalFishPiDark.current) else colors.tertiaryContent,
                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 10.dp),
             )
 
@@ -385,7 +385,7 @@ fun LoginScreen(
                 style = MaterialTheme.typography.bodyMedium,
                 fontSize = 14.sp,
                 fontWeight = FontWeight.Medium,
-                color = if (LocalFishPiDark.current) FishPiColors.AccentDark else FishPiColors.AccentInk,
+                color = fishPiAccentInk(LocalFishPiDark.current),
                 textAlign = TextAlign.Center,
                 modifier = Modifier
                     .fillMaxWidth()
@@ -439,7 +439,7 @@ fun AuthFieldRow(
             text = label,
             style = MaterialTheme.typography.bodyMedium,
             fontSize = 15.sp,
-            color = if (highlighted) FishPiColors.AccentInk else colors.content,
+            color = if (highlighted) fishPiAccentInk(LocalFishPiDark.current) else colors.content,
             modifier = Modifier.width(76.dp),
         )
         PlainTextField(

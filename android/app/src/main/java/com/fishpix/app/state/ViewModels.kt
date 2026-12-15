@@ -26,6 +26,8 @@ import com.fishpix.app.data.Comment
 import com.fishpix.app.data.Conversation
 import com.fishpix.app.data.ConversationRepository
 import com.fishpix.app.data.Draft
+import com.fishpix.app.data.DraftDetail
+import com.fishpix.app.data.EmojiCacheStore
 import com.fishpix.app.data.EmojiGroup
 import com.fishpix.app.data.EmojiItem
 import com.fishpix.app.data.EmojiRepository
@@ -75,6 +77,7 @@ import com.fishpix.app.data.userMessage
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -89,21 +92,48 @@ import java.util.UUID
  */
 private fun readableError(error: Exception): String = error.toAppError().userMessage()
 
+private val QuoteImagePattern = Regex("""!\[[^\]]*]\(([^)\s]+)\)""")
+
+private fun quoteImageUrl(raw: String): String {
+    val url = raw.trim()
+    return when {
+        url.startsWith("//") -> "https:$url"
+        url.startsWith("/") -> "https://fishpi.cn$url"
+        url.startsWith("http://") -> "https://" + url.removePrefix("http://")
+        else -> url
+    }
+}
+
 /**
- * 引用摘要：剥 HTML / 既有引用块 / 图片，截到约 30 字。
- * 对齐 UniApp `prepareQuoteData`，避免「引用套引用」在气泡里炸开。
+ * 引用摘要：剥 HTML / 嵌套引用头，文字截到约 30 字，但**保留前 2 张图片的 Markdown**。
+ *
+ * 以前这里用正则把 `![]()` 整段换成 `[图片]`，发送出去的引用块里图片地址直接丢了，
+ * 气泡里就只剩「图片」两个字。现在图片地址原样留在引用块里（不参与字数截断），
+ * 渲染层再把它画成缩略图；文字仍然截短，避免多重引用炸开。
  */
 private fun sanitizeQuotedContent(raw: String): String {
     var text = raw
         // 嵌套引用头（含 #####）整行丢掉，摘要里不要井号 / 跳转链。
         .replace(Regex("""(?m)^(?:#{1,6}\s+)?引用\s+@.*$"""), "")
         .replace(Regex("""(?m)^>\s?"""), "")
-        .replace(Regex("""!\[[^\]]*]\([^)]*\)"""), "[图片]")
         .replace(Regex("""<[^>]*>"""), "")
         .replace(Regex("""\n{2,}"""), "\n")
         .trim()
-    if (text.length > 30) text = text.take(30).trimEnd() + "…"
-    return text.ifBlank { "…" }
+    val images = QuoteImagePattern.findAll(text)
+        .map { quoteImageUrl(it.groupValues[1]) }
+        .filter { it.isNotBlank() }
+        .distinct()
+        .take(2)
+        .map { "![]($it)" }
+        .toList()
+    text = text.replace(QuoteImagePattern, "")
+        .replace(Regex("""[ \t]+"""), " ")
+        .replace(Regex("""\n{2,}"""), "\n")
+        .trim()
+    val summary = if (text.length > 30) text.take(30).trimEnd() + "…" else text
+    return (listOfNotNull(summary.takeIf { it.isNotBlank() }) + images)
+        .joinToString("\n")
+        .ifBlank { "…" }
 }
 
 data class AuthUiState(
@@ -336,12 +366,17 @@ class ArticleViewModel(private val repository: ArticleRepository) : ViewModel() 
      * [force] 为 false 时，已经有缓存或正在加载的分类不会重复请求——
      * 左右滑动切页会频繁触发，不能每次都打一次接口。
      */
-    fun loadArticles(type: ArticleType = _state.value.type, force: Boolean = false) {
+    fun loadArticles(
+        type: ArticleType = _state.value.type,
+        force: Boolean = false,
+        notify: Boolean = false,
+    ) {
         val current = _state.value
         if (!force && (current.loading(type) || current.articlesByType.containsKey(type))) {
             if (current.type != type) _state.update { it.copy(type = type) }
             return
         }
+        if (notify && !RefreshFeedback.begin(RefreshFeedback.KEY_ARTICLES)) return
         _state.update {
             it.copy(
                 type = type,
@@ -382,6 +417,7 @@ class ArticleViewModel(private val repository: ArticleRepository) : ViewModel() 
                         loadingMoreTypes = it.loadingMoreTypes - type,
                     )
                 }
+                if (notify) RefreshFeedback.finish(RefreshFeedback.KEY_ARTICLES, true)
             } catch (error: Exception) {
                 _state.update {
                     // 有缓存就不整页报错，只保留后台失败（断网仍能看上次列表）。
@@ -392,6 +428,7 @@ class ArticleViewModel(private val repository: ArticleRepository) : ViewModel() 
                         else it.errorByType + (type to readableError(error)),
                     )
                 }
+                if (notify) RefreshFeedback.finish(RefreshFeedback.KEY_ARTICLES, false, readableError(error))
             }
         }
     }
@@ -605,6 +642,8 @@ enum class ChatConnection {
     Connecting,
     Connected,
     Disconnected,
+    /** 同一账号实时连接数达到上限，认证被服务端拒绝。 */
+    Limited,
     Expired,
     Error;
 
@@ -614,6 +653,7 @@ enum class ChatConnection {
             Connecting -> "连接中"
             Connected -> "已连接"
             Disconnected -> "重连中"
+            Limited -> "连接已满"
             Expired -> "登录已失效"
             Error -> "连接异常"
         }
@@ -665,6 +705,8 @@ data class ChatUiState(
     val onlineComplete: Boolean = true,
     val topic: String = "",
     val connection: ChatConnection = ChatConnection.Idle,
+    /** 关于连接状态的专门说明（目前用于同账号连接数已满），连上后自动清掉。 */
+    val connectionHint: String? = null,
     val loading: Boolean = false,
     val sending: Boolean = false,
     val input: String = "",
@@ -764,6 +806,11 @@ class ChatViewModel(
     /** 每张待发图片一个上传协程；删除或重试时先取消旧的，避免同一张图传两遍。 */
     private val attachmentJobs = mutableMapOf<String, Job>()
 
+    /** 应用回到前台：立即探活或跳过退避重连，避免亮屏后状态灯长时间红黄交替。 */
+    fun onAppForeground() {
+        if (started && !_state.value.requiresLogin) realtime.onAppForeground()
+    }
+
     fun start(session: SessionManager) {
         if (observing) return
         observing = true
@@ -784,6 +831,7 @@ class ChatViewModel(
                     _state.update {
                         it.copy(
                             connection = ChatConnection.Idle,
+                            connectionHint = null,
                             messages = emptyList(),
                             onlineUsers = emptyList(),
                             onlineTotal = 0,
@@ -814,7 +862,15 @@ class ChatViewModel(
     private fun handleRealtimeEvent(event: RealtimeEvent) {
         when (event) {
             RealtimeEvent.Connecting -> _state.update { it.copy(connection = ChatConnection.Connecting) }
-            RealtimeEvent.Connected -> _state.update { it.copy(connection = ChatConnection.Connected) }
+            RealtimeEvent.Connected -> _state.update {
+                it.copy(connection = ChatConnection.Connected, connectionHint = null)
+            }
+            RealtimeEvent.ConnectionLimited -> _state.update {
+                it.copy(
+                    connection = ChatConnection.Limited,
+                    connectionHint = "同一账号的连接数已满（最多 8 个），请关闭其他设备或网页上的摸鱼派，关闭后会自动重连。",
+                )
+            }
             RealtimeEvent.Disconnected -> _state.update { it.copy(connection = ChatConnection.Disconnected) }
             RealtimeEvent.AuthRequired -> {
                 started = false
@@ -822,6 +878,7 @@ class ChatViewModel(
                 _state.update {
                     it.copy(
                         connection = ChatConnection.Expired,
+                        connectionHint = null,
                         requiresLogin = true,
                         error = "登录状态已失效，请重新登录",
                     )
@@ -830,7 +887,7 @@ class ChatViewModel(
             is RealtimeEvent.SyncRequired -> refreshAll()
             RealtimeEvent.TopicChanged -> refreshTopic()
             is RealtimeEvent.Error -> _state.update {
-                it.copy(connection = ChatConnection.Error, error = event.message)
+                it.copy(connection = ChatConnection.Error, connectionHint = null, error = event.message)
             }
             is RealtimeEvent.SystemEvent -> appendSystemEvent(event.event)
             is RealtimeEvent.MessageDeleted -> removeMessage(event.messageId)
@@ -861,10 +918,28 @@ class ChatViewModel(
         }
     }
 
-    fun refreshAll(replaceMessages: Boolean = false) {
-        refreshMessages(replaceMessages)
-        refreshOnlineUsers()
-        refreshTopic()
+    fun refreshAll(replaceMessages: Boolean = false, notify: Boolean = false) {
+        if (!notify) {
+            refreshMessages(replaceMessages)
+            refreshOnlineUsers()
+            refreshTopic()
+            return
+        }
+        if (_state.value.requiresLogin) return
+        if (!RefreshFeedback.begin(RefreshFeedback.KEY_CHAT)) return
+        viewModelScope.launch {
+            // 三路并行：消息 / 在线用户 / 话题，任一路失败都作为这次刷新的失败原因反馈。
+            val messageJob = async { refreshMessagesNow(replaceMessages) }
+            val onlineJob = async { refreshOnlineUsersNow() }
+            val topicJob = async { refreshTopicNow() }
+            val results = listOf(messageJob.await(), onlineJob.await(), topicJob.await())
+            val failure = results.firstNotNullOfOrNull { it.exceptionOrNull() }
+            RefreshFeedback.finish(
+                key = RefreshFeedback.KEY_CHAT,
+                success = failure == null,
+                error = failure?.let { readableError((it as? Exception) ?: Exception(it.message, it)) },
+            )
+        }
     }
 
     /**
@@ -878,60 +953,64 @@ class ChatViewModel(
      * 同时还提示有新消息」。合并只动尾部，前面的历史原样留着，滚动位置自然不动。
      */
     private fun refreshMessages(replace: Boolean) {
-        if (_state.value.requiresLogin) return
+        viewModelScope.launch { refreshMessagesNow(replace) }
+    }
+
+    private suspend fun refreshMessagesNow(replace: Boolean): Result<Unit> {
+        if (_state.value.requiresLogin) return Result.success(Unit)
         val hadMessages = _state.value.messages.isNotEmpty()
         if (replace || !hadMessages) _state.update { it.copy(loading = true) }
-        viewModelScope.launch {
-            // 先画磁盘里的上一版：冷启动 / 弱网时内容立刻可见，网络回来再覆盖。
-            // 只在这两种「本来就是空的」情形下读缓存，翻历史时不去碰它。
-            if (replace || _state.value.messages.isEmpty()) {
-                runCatching { repository.loadMessages(cacheOnly = true) }
-                    .getOrNull()
-                    ?.takeIf { it.messages.isNotEmpty() }
-                    ?.let { cached ->
-                        _state.update { state ->
-                            if (state.messages.isEmpty()) {
-                                state.copy(
-                                    loading = false,
-                                    messages = cached.messages,
-                                    hasMoreOlder = cached.hasMore,
-                                )
-                            } else {
-                                state
-                            }
+        // 先画磁盘里的上一版：冷启动 / 弱网时内容立刻可见，网络回来再覆盖。
+        // 只在这两种「本来就是空的」情形下读缓存，翻历史时不去碰它。
+        if (replace || _state.value.messages.isEmpty()) {
+            runCatching { repository.loadMessages(cacheOnly = true) }
+                .getOrNull()
+                ?.takeIf { it.messages.isNotEmpty() }
+                ?.let { cached ->
+                    _state.update { state ->
+                        if (state.messages.isEmpty()) {
+                            state.copy(
+                                loading = false,
+                                messages = cached.messages,
+                                hasMoreOlder = cached.hasMore,
+                            )
+                        } else {
+                            state
                         }
                     }
-            }
-            try {
-                val page = repository.loadMessages()
-                _state.update { state ->
-                    if (replace || state.messages.isEmpty()) {
-                        state.copy(
-                            loading = false,
-                            messages = page.messages,
-                            hasMoreOlder = page.hasMore,
-                            olderError = null,
-                        )
-                    } else {
-                        state.copy(
-                            loading = false,
-                            messages = mergeLatest(state.messages, page.messages),
-                            // 历史还在列表里，这一页的 hasMore 描述的是「最新一页之前还有没有」，
-                            // 不能拿来覆盖「更早的历史还能不能继续拉」。
-                            olderError = null,
-                        )
-                    }
                 }
-            } catch (error: Exception) {
-                // 后台同步失败时保留用户手上的内容，只在「本来就是空的 / 首次加载」时报错。
-                _state.update {
-                    if (it.messages.isEmpty() || replace) {
-                        it.copy(loading = false, error = readableError(error))
-                    } else {
-                        it.copy(loading = false)
-                    }
+        }
+        return try {
+            val page = repository.loadMessages()
+            _state.update { state ->
+                if (replace || state.messages.isEmpty()) {
+                    state.copy(
+                        loading = false,
+                        messages = page.messages,
+                        hasMoreOlder = page.hasMore,
+                        olderError = null,
+                    )
+                } else {
+                    state.copy(
+                        loading = false,
+                        messages = mergeLatest(state.messages, page.messages),
+                        // 历史还在列表里，这一页的 hasMore 描述的是「最新一页之前还有没有」，
+                        // 不能拿来覆盖「更早的历史还能不能继续拉」。
+                        olderError = null,
+                    )
                 }
             }
+            Result.success(Unit)
+        } catch (error: Exception) {
+            // 后台同步失败时保留用户手上的内容，只在「本来就是空的 / 首次加载」时报错。
+            _state.update {
+                if (it.messages.isEmpty() || replace) {
+                    it.copy(loading = false, error = readableError(error))
+                } else {
+                    it.copy(loading = false)
+                }
+            }
+            Result.failure(error)
         }
     }
 
@@ -988,33 +1067,40 @@ class ChatViewModel(
     }
 
     private fun refreshOnlineUsers() {
-        if (_state.value.requiresLogin) return
-        viewModelScope.launch {
-            try {
-                val result = repository.loadOnlineUsers()
-                _state.update {
-                    it.copy(
-                        onlineUsers = result.users,
-                        onlineTotal = result.total,
-                        onlineSampledAt = result.nodesSampledAt,
-                        onlineComplete = result.nodesComplete,
-                    )
-                }
-            } catch (_: Exception) {
-                // 在线用户与话题是辅助信息，读取失败不打断聊天室主流程。
+        viewModelScope.launch { refreshOnlineUsersNow() }
+    }
+
+    private suspend fun refreshOnlineUsersNow(): Result<Unit> {
+        if (_state.value.requiresLogin) return Result.success(Unit)
+        return try {
+            val result = repository.loadOnlineUsers()
+            _state.update {
+                it.copy(
+                    onlineUsers = result.users,
+                    onlineTotal = result.total,
+                    onlineSampledAt = result.nodesSampledAt,
+                    onlineComplete = result.nodesComplete,
+                )
             }
+            Result.success(Unit)
+        } catch (error: Exception) {
+            // 在线用户与话题是辅助信息，读取失败不打断聊天室主流程，但要报告给刷新反馈。
+            Result.failure(error)
         }
     }
 
     private fun refreshTopic() {
-        if (_state.value.requiresLogin) return
-        viewModelScope.launch {
-            try {
-                val topic = repository.loadTopic()
-                _state.update { it.copy(topic = topic) }
-            } catch (_: Exception) {
-                // 在线用户与话题是辅助信息，读取失败不打断聊天室主流程。
-            }
+        viewModelScope.launch { refreshTopicNow() }
+    }
+
+    private suspend fun refreshTopicNow(): Result<Unit> {
+        if (_state.value.requiresLogin) return Result.success(Unit)
+        return try {
+            val topic = repository.loadTopic()
+            _state.update { it.copy(topic = topic) }
+            Result.success(Unit)
+        } catch (error: Exception) {
+            Result.failure(error)
         }
     }
 
@@ -1515,6 +1601,16 @@ class ChatViewModel(
         send(content, state.pendingIdempotencyKey ?: UUID.randomUUID().toString())
     }
 
+    /**
+     * 从文章分享面板直接向聊天室发一条消息。
+     * 不碰聊天输入框 / 引用 / 附件草稿，成功后把新消息刷进列表。
+     */
+    suspend fun shareArticleToChat(content: String) {
+        if (_state.value.requiresLogin) error("请先登录后再分享到聊天室")
+        repository.sendMessage(content, UUID.randomUUID().toString())
+        refreshMessages(replace = false)
+    }
+
     fun retrySend() {
         val key = _state.value.pendingIdempotencyKey ?: return
         val state = _state.value
@@ -1580,7 +1676,7 @@ class ChatViewModel(
                 if (error is ApiException && error.httpCode == 401) {
                     started = false
                     realtime.stop()
-                    _state.update { it.copy(requiresLogin = true, connection = ChatConnection.Expired) }
+                    _state.update { it.copy(requiresLogin = true, connection = ChatConnection.Expired, connectionHint = null) }
                 }
             }
         }
@@ -1588,6 +1684,11 @@ class ChatViewModel(
 
     fun clearError() {
         _state.update { it.copy(error = null) }
+    }
+
+    /** 关掉「连接数已满」的提示；下次认证再被拒会重新出现。 */
+    fun dismissConnectionHint() {
+        _state.update { it.copy(connectionHint = null) }
     }
 
     override fun onCleared() {
@@ -1732,6 +1833,7 @@ class NotificationViewModel(
     fun load(
         category: NotificationCategory = _state.value.category,
         force: Boolean = false,
+        notify: Boolean = false,
     ) {
         val current = _state.value
         if (current.requiresLogin) return
@@ -1739,6 +1841,7 @@ class NotificationViewModel(
             if (current.category != category) _state.update { it.copy(category = category) }
             return
         }
+        if (notify && !RefreshFeedback.begin(RefreshFeedback.KEY_NOTIFICATIONS)) return
         _state.update {
             it.copy(
                 category = category,
@@ -1784,11 +1887,19 @@ class NotificationViewModel(
                         unreadCount = unread,
                     )
                 }
+                if (notify) RefreshFeedback.finish(RefreshFeedback.KEY_NOTIFICATIONS, true)
             } catch (error: Exception) {
                 _state.update {
                     it.copy(
                         loadingCategories = it.loadingCategories - category,
                         errorByCategory = it.errorByCategory + (category to readableError(error)),
+                    )
+                }
+                if (notify) {
+                    RefreshFeedback.finish(
+                        RefreshFeedback.KEY_NOTIFICATIONS,
+                        false,
+                        readableError(error),
                     )
                 }
             }
@@ -2014,27 +2125,37 @@ class ProfileViewModel(
         _state.update { it.copy(checkinMessage = null) }
     }
 
-    fun load() {
+    fun load(notify: Boolean = false) {
         if (_state.value.requiresLogin) return
+        if (notify && !RefreshFeedback.begin(RefreshFeedback.KEY_PROFILE)) return
         _state.update { it.copy(loading = true, error = null) }
         viewModelScope.launch {
             // 先画上次 /me，避免「我的」页冷启动空白。
             runCatching { repository.loadMe(cacheOnly = true) }
                 .getOrNull()
                 ?.let { cached ->
-                    if (_state.value.requiresLogin) return@launch
+                    if (_state.value.requiresLogin) {
+                        if (notify) RefreshFeedback.cancel(RefreshFeedback.KEY_PROFILE)
+                        return@launch
+                    }
                     if (_state.value.profile == null) {
                         _state.update { it.copy(profile = cached, loading = false) }
                     }
                 }
             // 五个接口互相独立：主资料失败才算失败，其余降级为默认值，不让整页空白。
             val me = runCatching { repository.loadMe() }
-            if (_state.value.requiresLogin) return@launch
+            if (_state.value.requiresLogin) {
+                if (notify) RefreshFeedback.cancel(RefreshFeedback.KEY_PROFILE)
+                return@launch
+            }
             val profile = me.getOrNull()
             val publicProfile = profile?.userName
                 ?.takeIf { it.isNotBlank() }
                 ?.let { runCatching { repository.loadPublicUser(it) }.getOrNull() }
-            if (_state.value.requiresLogin) return@launch
+            if (_state.value.requiresLogin) {
+                if (notify) RefreshFeedback.cancel(RefreshFeedback.KEY_PROFILE)
+                return@launch
+            }
             val merged = profile?.let { base ->
                 // cardBg 与在线状态只在公开资料接口里；取不到就保持空，封面降级为纯色。
                 publicProfile?.let {
@@ -2042,6 +2163,17 @@ class ProfileViewModel(
                 } ?: base
             }
             merged?.userAvatarUrl?.takeIf { it.isNotBlank() }?.let { session.updateActiveAvatar(it) }
+            val meError = me.exceptionOrNull()
+            val profileError = if (merged != null) {
+                null
+            } else {
+                meError?.let { throwable ->
+                    readableError(
+                        if (throwable is Exception) throwable
+                        else Exception(throwable.message, throwable)
+                    )
+                }
+            }
             _state.update {
                 val keepProfile = merged ?: it.profile
                 it.copy(
@@ -2052,18 +2184,10 @@ class ProfileViewModel(
                     medals = runCatching { repository.loadMedals() }
                         .getOrNull()?.medals
                         ?: it.medals,
-                    error = if (keepProfile != null) {
-                        null
-                    } else {
-                        me.exceptionOrNull()?.let { throwable ->
-                            readableError(
-                                if (throwable is Exception) throwable
-                                else Exception(throwable.message, throwable)
-                            )
-                        }
-                    },
+                    error = if (keepProfile != null) null else profileError,
                 )
             }
+            if (notify) RefreshFeedback.finish(RefreshFeedback.KEY_PROFILE, merged != null, profileError)
         }
     }
 
@@ -2071,7 +2195,7 @@ class ProfileViewModel(
      * 「我的」页的五个内容分区，走和公开用户页相同的 `/users/{userName}/...` 接口。
      * 按 tab 懒加载，切回来不重复请求；[force] 用于点「重新加载」。
      */
-    fun loadMySection(section: UserSection, force: Boolean = false) {
+    fun loadMySection(section: UserSection, force: Boolean = false, notify: Boolean = false) {
         val userName = _state.value.profile?.userName?.takeIf { it.isNotBlank() } ?: return
         val current = _state.value
         if (!force && current.myLoaded.contains(section)) {
@@ -2079,6 +2203,7 @@ class ProfileViewModel(
             return
         }
         if (current.myLoadingSection == section) return
+        if (notify && !RefreshFeedback.begin(RefreshFeedback.KEY_MY_SECTION)) return
         _state.update {
             it.copy(
                 mySection = section,
@@ -2089,7 +2214,13 @@ class ProfileViewModel(
                 myHasMoreBySection = it.myHasMoreBySection + (section to false),
             )
         }
-        viewModelScope.launch { fetchMySectionPage(userName, section, page = 1, append = false) }
+        viewModelScope.launch {
+            fetchMySectionPage(userName, section, page = 1, append = false)
+            if (notify) {
+                val error = _state.value.myError
+                RefreshFeedback.finish(RefreshFeedback.KEY_MY_SECTION, error == null, error)
+            }
+        }
     }
 
     fun loadMoreMySection() {
@@ -2363,32 +2494,102 @@ class EmojiViewModel(
     private val repository: EmojiRepository,
     private val images: ImagePipeline,
     private val uploads: UploadRepository,
+    private val cache: EmojiCacheStore,
 ) : ViewModel() {
     private val _state = MutableStateFlow(EmojiUiState())
     val state: StateFlow<EmojiUiState> = _state.asStateFlow()
 
-    fun load(force: Boolean = false) {
-        if (_state.value.loading) return
-        if (_state.value.loaded && !force) return
-        _state.update { it.copy(loading = true, error = null) }
-        viewModelScope.launch {
-            try {
-                val options: EmotionOptions = repository.loadEmotionOptions()
-                // 个人表情分组是可选能力：没绑手机/没开图片表情时接口可能报错，不影响系统表情。
-                val groups = runCatching { repository.loadGroups() }.getOrDefault(emptyList())
-                _state.update {
-                    it.copy(
-                        loading = false,
-                        loaded = true,
-                        systemGroups = options.groups,
-                        defaults = options.defaults,
-                        myGroups = groups,
-                    )
-                }
-                groups.firstOrNull()?.let { loadGroup(it.id) }
-            } catch (error: Exception) {
-                _state.update { it.copy(loading = false, error = readableError(error)) }
+    /** 快照时间：系统表情 24h 刷新一次，我的图片表情 5 分钟刷新一次（SWR）。 */
+    private var systemFetchedAt = 0L
+    private var mineFetchedAt = 0L
+    private var sessionKey: String? = null
+
+    init {
+        restoreFromCache()
+    }
+
+    private fun restoreFromCache() {
+        cache.loadSystem()?.let { snap ->
+            systemFetchedAt = snap.savedAt
+            _state.update {
+                it.copy(systemGroups = snap.groups, defaults = snap.defaults, loaded = true)
             }
+        }
+        cache.loadMine()?.let { snap ->
+            mineFetchedAt = snap.savedAt
+            _state.update {
+                it.copy(myGroups = snap.groups, itemsByGroup = snap.itemsByGroup)
+            }
+        }
+    }
+
+    /** 登录账号变化时清掉上一个账号的表情，避免串号。 */
+    fun onSessionChanged(loggedIn: Boolean, userName: String) {
+        val key = if (loggedIn) userName else ""
+        if (sessionKey == null) {
+            sessionKey = key
+            if (!loggedIn) {
+                systemFetchedAt = 0L
+                mineFetchedAt = 0L
+                _state.value = EmojiUiState()
+            }
+            return
+        }
+        if (key == sessionKey) return
+        sessionKey = key
+        systemFetchedAt = 0L
+        mineFetchedAt = 0L
+        _state.value = EmojiUiState()
+        if (loggedIn) restoreFromCache()
+    }
+
+    fun load(force: Boolean = false) {
+        val current = _state.value
+        if (current.loading) return
+        val now = System.currentTimeMillis()
+        val needSystem = force || !current.loaded || now - systemFetchedAt > SYSTEM_TTL_MS
+        val needMine = force || mineFetchedAt == 0L || now - mineFetchedAt > MINE_TTL_MS
+        if (!needSystem && !needMine) return
+        // 有快照时后台静默刷新，不把界面切回「正在读取表情…」。
+        val silent = current.loaded || current.systemGroups.isNotEmpty() || current.myGroups.isNotEmpty()
+        if (silent) {
+            _state.update { it.copy(error = null) }
+        } else {
+            _state.update { it.copy(loading = true, error = null) }
+        }
+        viewModelScope.launch {
+            if (needSystem) {
+                try {
+                    val options: EmotionOptions = repository.loadEmotionOptions()
+                    systemFetchedAt = now
+                    cache.saveSystem(options.groups, options.defaults, now)
+                    _state.update {
+                        it.copy(
+                            systemGroups = options.groups,
+                            defaults = options.defaults,
+                            loaded = true,
+                            error = null,
+                        )
+                    }
+                } catch (error: Exception) {
+                    if (_state.value.systemGroups.isEmpty()) {
+                        _state.update { it.copy(loading = false, error = readableError(error)) }
+                        return@launch
+                    }
+                }
+            }
+            if (needMine) {
+                try {
+                    val groups = repository.loadGroups()
+                    mineFetchedAt = now
+                    _state.update { it.copy(myGroups = groups) }
+                    cache.saveMine(groups, _state.value.itemsByGroup, now)
+                    groups.firstOrNull()?.let { loadGroup(it.id) }
+                } catch (_: Exception) {
+                    // 个人表情分组是可选能力：没绑手机 / 没开图片表情时接口可能报错，不影响系统表情。
+                }
+            }
+            _state.update { it.copy(loading = false, loaded = true) }
         }
     }
 
@@ -2397,23 +2598,27 @@ class EmojiViewModel(
         if (_state.value.loadingGroupId == groupId) return
         _state.update { it.copy(loadingGroupId = groupId) }
         viewModelScope.launch {
-            try {
-                val items = repository.loadGroupEmojis(groupId)
-                _state.update {
-                    it.copy(
-                        loadingGroupId = null,
-                        itemsByGroup = it.itemsByGroup + (groupId to items),
-                    )
-                }
+            val items = try {
+                repository.loadGroupEmojis(groupId)
             } catch (_: Exception) {
-                _state.update {
-                    it.copy(loadingGroupId = null, itemsByGroup = it.itemsByGroup + (groupId to emptyList()))
-                }
+                emptyList()
+            }
+            _state.update {
+                it.copy(
+                    loadingGroupId = null,
+                    itemsByGroup = it.itemsByGroup + (groupId to items),
+                )
+            }
+            val current = _state.value
+            if (current.myGroups.isNotEmpty()) {
+                cache.saveMine(current.myGroups, current.itemsByGroup, mineFetchedAt)
             }
         }
     }
 
     private fun invalidateAndReload() {
+        systemFetchedAt = 0L
+        mineFetchedAt = 0L
         _state.update { it.copy(itemsByGroup = emptyMap(), loaded = false) }
         load(force = true)
     }
@@ -2464,6 +2669,12 @@ class EmojiViewModel(
         } finally {
             _state.update { it.copy(managing = false) }
         }
+    }
+
+    private companion object {
+        /** 系统表情目录 24 小时刷新一次；我的图片表情 5 分钟刷新一次。 */
+        const val SYSTEM_TTL_MS = 24L * 60L * 60L * 1000L
+        const val MINE_TTL_MS = 5L * 60L * 1000L
     }
 }
 
@@ -2534,7 +2745,7 @@ class UserProfileViewModel(
         loadSection(UserSection.Articles)
     }
 
-    fun loadSection(section: UserSection, force: Boolean = false) {
+    fun loadSection(section: UserSection, force: Boolean = false, notify: Boolean = false) {
         val current = _state.value
         val userName = current.userName
         if (userName.isBlank()) return
@@ -2551,6 +2762,7 @@ class UserProfileViewModel(
                 return
             }
         }
+        if (notify && !RefreshFeedback.begin(RefreshFeedback.KEY_USER)) return
         _state.update {
             it.copy(
                 section = section,
@@ -2561,7 +2773,13 @@ class UserProfileViewModel(
                 sectionHasMore = false,
             )
         }
-        viewModelScope.launch { fetchSectionPage(userName, section, page = 1, append = false) }
+        viewModelScope.launch {
+            fetchSectionPage(userName, section, page = 1, append = false)
+            if (notify) {
+                val error = _state.value.sectionError
+                RefreshFeedback.finish(RefreshFeedback.KEY_USER, error == null, error)
+            }
+        }
     }
 
     fun loadMore() {
@@ -2725,7 +2943,11 @@ data class MyContentUiState(
     val bag: List<BagItem> = emptyList(),
     val points: List<PointRecord> = emptyList(),
     val total: Int = 0,
+    val page: Int = 1,
+    val hasMore: Boolean = false,
     val loading: Boolean = false,
+    val loadingMore: Boolean = false,
+    val loadingMoreError: String? = null,
     val error: String? = null,
 )
 
@@ -2735,90 +2957,144 @@ class MyContentViewModel(
     private val _state = MutableStateFlow(MyContentUiState())
     val state: StateFlow<MyContentUiState> = _state.asStateFlow()
 
-    fun open(section: MineSection, force: Boolean = false) {
+    fun open(section: MineSection, force: Boolean = false, notify: Boolean = false) {
         val current = _state.value
         if (!force && current.section == section && !current.loading && current.error == null) return
+        if (notify && !RefreshFeedback.begin(RefreshFeedback.KEY_MY_CONTENT)) return
         _state.value = MyContentUiState(section = section, loading = true)
         viewModelScope.launch {
             try {
-                when (section) {
-                    MineSection.Collections -> {
-                        val page = repository.loadCollections()
-                        _state.update {
-                            it.copy(
-                                loading = false,
-                                articles = page.articles,
-                                total = page.pagination?.total ?: page.articles.size,
-                            )
-                        }
-                    }
-                    MineSection.Subscriptions -> {
-                        val page = repository.loadSubscriptions()
-                        _state.update {
-                            it.copy(
-                                loading = false,
-                                articles = page.articles,
-                                total = page.pagination?.total ?: page.articles.size,
-                            )
-                        }
-                    }
-                    MineSection.Drafts -> {
-                        val page = repository.loadDrafts()
-                        _state.update {
-                            it.copy(
-                                loading = false,
-                                drafts = page.items,
-                                total = page.pagination?.total ?: page.items.size,
-                            )
-                        }
-                    }
-                    MineSection.Columns -> {
-                        val page = repository.loadColumns()
-                        _state.update {
-                            it.copy(
-                                loading = false,
-                                columns = page.items,
-                                total = page.pagination?.total ?: page.items.size,
-                            )
-                        }
-                    }
-                    MineSection.Follows -> {
-                        val page = repository.loadFollows()
-                        _state.update {
-                            it.copy(
-                                loading = false,
-                                users = page.users,
-                                total = page.pagination?.total ?: page.users.size,
-                            )
-                        }
-                    }
-                    MineSection.FollowTags -> {
-                        val page = repository.loadFollowTags()
-                        _state.update {
-                            it.copy(
-                                loading = false,
-                                tags = page.tags,
-                                total = page.pagination?.total ?: page.tags.size,
-                            )
-                        }
-                    }
-                    MineSection.Bag -> {
-                        val items = repository.loadBag()
-                        _state.update { it.copy(loading = false, bag = items, total = items.size) }
-                    }
-                    MineSection.Points -> {
-                        val page = repository.loadPoints()
-                        _state.update {
-                            it.copy(
-                                loading = false,
-                                points = page.items,
-                                total = page.pagination?.total ?: page.items.size,
-                            )
-                        }
-                    }
-                }
+                load(section, page = 1, append = false)
+                if (notify) RefreshFeedback.finish(RefreshFeedback.KEY_MY_CONTENT, true)
             } catch (error: Exception) {
                 _state.update { it.copy(loading = false, error = readableError(error)) }
+                if (notify) {
+                    RefreshFeedback.finish(RefreshFeedback.KEY_MY_CONTENT, false, readableError(error))
+                }
+            }
+        }
+    }
+
+    /** 触底 / 点「加载更多」：按当前分区带上页码拉下一页，按 id 去重追加。 */
+    fun loadMore() {
+        val current = _state.value
+        val section = current.section ?: return
+        if (section == MineSection.Bag) return
+        if (current.loading || current.loadingMore || !current.hasMore) return
+        _state.update { it.copy(loadingMore = true, loadingMoreError = null) }
+        viewModelScope.launch {
+            try {
+                load(section, page = current.page + 1, append = true)
+            } catch (error: Exception) {
+                _state.update {
+                    if (it.section != section) it
+                    else it.copy(loadingMore = false, loadingMoreError = readableError(error))
+                }
+            }
+        }
+    }
+
+    private suspend fun load(section: MineSection, page: Int, append: Boolean) {
+        when (section) {
+            MineSection.Collections -> {
+                val res = repository.loadCollections(page)
+                _state.update { st ->
+                    if (st.section != section) return@update st
+                    val merged = if (append) (st.articles + res.articles).distinctBy { it.id } else res.articles
+                    st.copy(
+                        loading = false, loadingMore = false, loadingMoreError = null,
+                        articles = merged, page = res.pagination?.page ?: page,
+                        hasMore = res.pagination.hasNext(res.articles.size),
+                        total = res.pagination?.total ?: merged.size,
+                    )
+                }
+            }
+            MineSection.Subscriptions -> {
+                val res = repository.loadSubscriptions(page)
+                _state.update { st ->
+                    if (st.section != section) return@update st
+                    val merged = if (append) (st.articles + res.articles).distinctBy { it.id } else res.articles
+                    st.copy(
+                        loading = false, loadingMore = false, loadingMoreError = null,
+                        articles = merged, page = res.pagination?.page ?: page,
+                        hasMore = res.pagination.hasNext(res.articles.size),
+                        total = res.pagination?.total ?: merged.size,
+                    )
+                }
+            }
+            MineSection.Drafts -> {
+                val res = repository.loadDrafts(page)
+                _state.update { st ->
+                    if (st.section != section) return@update st
+                    val merged = if (append) (st.drafts + res.items).distinctBy { it.id } else res.items
+                    st.copy(
+                        loading = false, loadingMore = false, loadingMoreError = null,
+                        drafts = merged, page = res.pagination?.page ?: page,
+                        hasMore = res.pagination.hasNext(res.items.size),
+                        total = res.pagination?.total ?: merged.size,
+                    )
+                }
+            }
+            MineSection.Columns -> {
+                val res = repository.loadColumns(page)
+                _state.update { st ->
+                    if (st.section != section) return@update st
+                    val merged = if (append) (st.columns + res.items).distinctBy { it.id } else res.items
+                    st.copy(
+                        loading = false, loadingMore = false, loadingMoreError = null,
+                        columns = merged, page = res.pagination?.page ?: page,
+                        hasMore = res.pagination.hasNext(res.items.size),
+                        total = res.pagination?.total ?: merged.size,
+                    )
+                }
+            }
+            MineSection.Follows -> {
+                val res = repository.loadFollows(page)
+                _state.update { st ->
+                    if (st.section != section) return@update st
+                    val merged = if (append) (st.users + res.users).distinctBy { it.id } else res.users
+                    st.copy(
+                        loading = false, loadingMore = false, loadingMoreError = null,
+                        users = merged, page = res.pagination?.page ?: page,
+                        hasMore = res.pagination.hasNext(res.users.size),
+                        total = res.pagination?.total ?: merged.size,
+                    )
+                }
+            }
+            MineSection.FollowTags -> {
+                val res = repository.loadFollowTags(page)
+                _state.update { st ->
+                    if (st.section != section) return@update st
+                    val merged = if (append) (st.tags + res.tags).distinctBy { it.id } else res.tags
+                    st.copy(
+                        loading = false, loadingMore = false, loadingMoreError = null,
+                        tags = merged, page = res.pagination?.page ?: page,
+                        hasMore = res.pagination.hasNext(res.tags.size),
+                        total = res.pagination?.total ?: merged.size,
+                    )
+                }
+            }
+            MineSection.Bag -> {
+                val items = repository.loadBag()
+                _state.update { st ->
+                    if (st.section != section) return@update st
+                    st.copy(loading = false, loadingMore = false, bag = items, total = items.size, hasMore = false)
+                }
+            }
+            MineSection.Points -> {
+                val res = repository.loadPoints(page)
+                _state.update { st ->
+                    if (st.section != section) return@update st
+                    val merged = if (append) (st.points + res.items).distinctBy { r ->
+                        "${r.time}-${r.type}-${r.amount}-${r.balance}-${r.operation}"
+                    } else res.items
+                    st.copy(
+                        loading = false, loadingMore = false, loadingMoreError = null,
+                        points = merged, page = res.pagination?.page ?: page,
+                        hasMore = res.pagination.hasNext(res.items.size),
+                        total = res.pagination?.total ?: merged.size,
+                    )
+                }
             }
         }
     }
@@ -2835,6 +3111,8 @@ data class CommentUiState(
     val loading: Boolean = false,
     val loadingMore: Boolean = false,
     val error: String? = null,
+    /** 仅评论发布失败的错误：输入弹窗只看它，避免点赞/感谢失败串到弹窗里。 */
+    val postError: String? = null,
     /** 回复目标：非空时输入框处于「回复 xx」模式。 */
     val replyTo: Comment? = null,
     /** 正在提交评论。 */
@@ -2873,6 +3151,7 @@ class CommentViewModel(
                         page = page.pagination?.page ?: 1,
                         hasMore = (page.pagination?.pageCount ?: 1) > (page.pagination?.page ?: 1),
                         error = null,
+                        postError = null,
                     )
                 }
             } catch (error: Exception) {
@@ -2885,7 +3164,7 @@ class CommentViewModel(
         val current = _state.value
         val articleId = current.articleId ?: return
         if (current.loading || current.loadingMore || !current.hasMore) return
-        _state.update { it.copy(loadingMore = true) }
+        _state.update { it.copy(loadingMore = true, error = null) }
         viewModelScope.launch {
             try {
                 val page = repository.loadComments(articleId, page = current.page + 1)
@@ -2894,6 +3173,7 @@ class CommentViewModel(
                     val fresh = page.comments.filter { c -> c.id !in known }
                     it.copy(
                         loadingMore = false,
+                        error = null,
                         comments = it.comments + fresh,
                         page = page.pagination?.page ?: (current.page + 1),
                         hasMore = (page.pagination?.pageCount ?: 1) > (page.pagination?.page ?: 1),
@@ -2941,10 +3221,10 @@ class CommentViewModel(
         if (content.isBlank()) return
         if (current.posting) return
         if (session.tokenOrNull().isNullOrBlank()) {
-            _state.update { it.copy(error = "请先登录后再评论") }
+            _state.update { it.copy(postError = "请先登录后再评论") }
             return
         }
-        _state.update { it.copy(posting = true, error = null) }
+        _state.update { it.copy(posting = true, postError = null) }
         viewModelScope.launch {
             try {
                 repository.postComment(
@@ -2958,7 +3238,7 @@ class CommentViewModel(
                 // 服务端排序与匿名折叠复杂，直接重拉当前页最稳。
                 open(articleId, force = true)
             } catch (error: Exception) {
-                _state.update { it.copy(posting = false, error = readableError(error)) }
+                _state.update { it.copy(posting = false, postError = readableError(error)) }
             }
         }
     }
@@ -3051,7 +3331,7 @@ class CommentViewModel(
     }
 
     fun clearError() {
-        _state.update { it.copy(error = null) }
+        _state.update { it.copy(error = null, postError = null) }
     }
 
     private fun updateLocal(commentId: String, transform: (Comment) -> Comment) {
@@ -3282,6 +3562,14 @@ data class ComposerUiState(
     val notifyFollowers: Boolean = false,
     val showInList: Boolean = true,
     val commentable: Boolean = true,
+    /** 打赏：设置积分（>0 开启）和打赏正文。 */
+    val rewardPoint: String = "",
+    val rewardContent: String = "",
+    /** 非空表示正在编辑服务端草稿；保存草稿走 PUT /me/drafts/{id}。 */
+    val draftId: String? = null,
+    val draftColumnId: String = "",
+    val draftColumnTitle: String = "",
+    val draftChapterNo: Int = 0,
     /** 发布时在文末加水印（对齐 UniApp addWatermark）；编辑旧帖不追加。 */
     val appendWatermark: Boolean = true,
     /** 编辑模式下的开关不可用项。 */
@@ -3317,6 +3605,9 @@ class ArticleComposerViewModel(
     private val _state = MutableStateFlow(restoreDraft())
     val state: StateFlow<ComposerUiState> = _state.asStateFlow()
 
+    /** startEdit / startDraft 刚塞好状态再打开发帖页时，跳过「打开即清空草稿」。 */
+    private var intentionalOpen = false
+
     fun update(transform: (ComposerUiState) -> ComposerUiState) {
         val before = _state.value.appendWatermark
         _state.update(transform)
@@ -3326,6 +3617,7 @@ class ArticleComposerViewModel(
     }
 
     fun startEdit(detail: ArticleDetail) {
+        intentionalOpen = true
         _state.value = ComposerUiState(
             editingArticleId = detail.summary.id,
             editing = true,
@@ -3333,11 +3625,47 @@ class ArticleComposerViewModel(
             content = detail.content,
             tags = detail.summary.tags,
             commentable = true,
+            rewardPoint = detail.rewardPoint.takeIf { it > 0 }?.toString().orEmpty(),
+            rewardContent = detail.rewardContent,
             appendWatermark = settings.loadComposerWatermarkEnabled(),
         )
     }
 
+    /** 点服务端草稿：带正文和全部选项回到发帖页继续编辑。 */
+    fun startDraft(detail: DraftDetail) {
+        intentionalOpen = true
+        _state.value = ComposerUiState(
+            draftId = detail.id,
+            draftColumnId = detail.columnId,
+            draftColumnTitle = detail.columnTitle,
+            draftChapterNo = detail.chapterNo,
+            title = detail.title,
+            content = detail.content,
+            tags = detail.tags,
+            type = PostType.entries.firstOrNull { it.value == detail.type } ?: PostType.Normal,
+            statement = PostStatement.entries.firstOrNull { it.value == detail.statement }
+                ?: PostStatement.None,
+            anonymous = detail.anonymous,
+            notifyFollowers = detail.notifyFollowers,
+            showInList = detail.showInList,
+            commentable = detail.commentable,
+            rewardPoint = detail.rewardPoint.takeIf { it > 0 }?.toString().orEmpty(),
+            rewardContent = detail.rewardContent,
+            appendWatermark = settings.loadComposerWatermarkEnabled(),
+        )
+    }
+
+    /** 发帖页打开时调用：普通新帖清空；从草稿/编辑进入则保留刚装好的状态。 */
+    fun resetIfNeeded() {
+        if (intentionalOpen) {
+            intentionalOpen = false
+        } else {
+            reset()
+        }
+    }
+
     fun reset() {
+        intentionalOpen = false
         _state.value = ComposerUiState(
             appendWatermark = settings.loadComposerWatermarkEnabled(),
         )
@@ -3390,10 +3718,15 @@ class ArticleComposerViewModel(
         val current = _state.value
         if (current.submitting) return
         // 按钮永远可点，校验失败就在页面里说清楚哪一条没过，而不是让按钮静默变灰。
+        val reward = current.rewardPoint.trim().toIntOrNull()
+        val rewardPoint = reward?.takeIf { it > 0 } ?: 0
         val problem = when {
             current.title.isBlank() -> "标题不能为空"
             current.content.trim().length < 4 -> "正文至少 4 个字"
             current.tagList.size > 4 -> "标签最多 4 个"
+            current.rewardPoint.isNotBlank() && (reward == null || reward < 0) -> "打赏积分要填非负整数"
+            rewardPoint > 0 && current.rewardContent.trim().length < 4 -> "打赏正文至少 4 个字"
+            rewardPoint == 0 && current.rewardContent.isNotBlank() -> "填写打赏正文前先设置打赏积分"
             else -> null
         }
         if (problem != null) {
@@ -3414,6 +3747,8 @@ class ArticleComposerViewModel(
                         commentable = current.commentable,
                         statement = current.statement.value,
                         idempotencyKey = UUID.randomUUID().toString(),
+                        rewardPoint = rewardPoint,
+                        rewardContent = current.rewardContent.trim(),
                     )
                     id
                 } else {
@@ -3435,6 +3770,8 @@ class ArticleComposerViewModel(
                         statement = current.statement.value,
                         goodPost = false,
                         idempotencyKey = UUID.randomUUID().toString(),
+                        rewardPoint = rewardPoint,
+                        rewardContent = current.rewardContent.trim(),
                     )
                 }
                 settings.clearComposerDraft()
@@ -3462,6 +3799,37 @@ class ArticleComposerViewModel(
         if (s.title.isBlank() && s.content.isBlank()) {
             _state.update { it.copy(error = "标题和内容都为空，无需保存") }
             return false
+        }
+        val draftId = s.draftId
+        if (draftId != null) {
+            // 服务端草稿：PUT 完整替换，保留列、选项和打赏设置。
+            val reward = s.rewardPoint.trim().toIntOrNull()?.coerceAtLeast(0) ?: 0
+            viewModelScope.launch {
+                try {
+                    repository.updateDraft(
+                        draftId = draftId,
+                        title = s.title.trim(),
+                        content = s.content,
+                        tags = s.tagList.joinToString(","),
+                        type = s.type.value,
+                        columnId = s.draftColumnId,
+                        columnTitle = s.draftColumnTitle,
+                        chapterNo = s.draftChapterNo,
+                        rewardContent = if (reward > 0) s.rewardContent.trim() else "",
+                        rewardPoint = reward,
+                        commentable = s.commentable,
+                        anonymous = s.anonymous,
+                        notifyFollowers = s.notifyFollowers,
+                        showInList = s.showInList,
+                        statement = s.statement.value,
+                        idempotencyKey = UUID.randomUUID().toString(),
+                    )
+                    _state.update { it.copy(error = null) }
+                } catch (error: Exception) {
+                    _state.update { it.copy(error = readableError(error)) }
+                }
+            }
+            return true
         }
         settings.saveComposerDraft(s.title, s.content, s.tags)
         _state.update { it.copy(error = null) }
@@ -3674,9 +4042,10 @@ class ConversationViewModel(
         }
     }
 
-    fun refreshConversations(silent: Boolean = false) {
+    fun refreshConversations(silent: Boolean = false, notify: Boolean = false) {
         if (_state.value.requiresLogin) return
         if (!silent && _state.value.loading) return
+        if (notify && !RefreshFeedback.begin(RefreshFeedback.KEY_CONVERSATIONS)) return
         if (!silent) _state.update { it.copy(loading = true, error = null) }
         viewModelScope.launch {
             if (_state.value.conversations.isEmpty()) {
@@ -3685,7 +4054,10 @@ class ConversationViewModel(
                     ?.first
                     ?.takeIf { it.isNotEmpty() }
                     ?.let { cached ->
-                        if (_state.value.requiresLogin) return@launch
+                        if (_state.value.requiresLogin) {
+                            if (notify) RefreshFeedback.cancel(RefreshFeedback.KEY_CONVERSATIONS)
+                            return@launch
+                        }
                         _state.update {
                             it.copy(loading = false, conversations = cached, error = null)
                         }
@@ -3693,14 +4065,28 @@ class ConversationViewModel(
             }
             try {
                 val (items, _) = repository.loadConversations()
-                if (_state.value.requiresLogin) return@launch
+                if (_state.value.requiresLogin) {
+                    if (notify) RefreshFeedback.cancel(RefreshFeedback.KEY_CONVERSATIONS)
+                    return@launch
+                }
                 _state.update { it.copy(loading = false, conversations = items, error = null) }
+                if (notify) RefreshFeedback.finish(RefreshFeedback.KEY_CONVERSATIONS, true)
             } catch (error: Exception) {
-                if (_state.value.requiresLogin) return@launch
+                if (_state.value.requiresLogin) {
+                    if (notify) RefreshFeedback.cancel(RefreshFeedback.KEY_CONVERSATIONS)
+                    return@launch
+                }
                 _state.update {
                     it.copy(
                         loading = false,
                         error = if (it.conversations.isNotEmpty()) null else readableError(error),
+                    )
+                }
+                if (notify) {
+                    RefreshFeedback.finish(
+                        RefreshFeedback.KEY_CONVERSATIONS,
+                        false,
+                        readableError(error),
                     )
                 }
             }
@@ -4032,9 +4418,10 @@ class BreezemoonViewModel(private val repository: BreezemoonRepository) : ViewMo
     private val _state = MutableStateFlow(BreezemoonUiState())
     val state: StateFlow<BreezemoonUiState> = _state.asStateFlow()
 
-    fun load(force: Boolean = false) {
+    fun load(force: Boolean = false, notify: Boolean = false) {
         if (_state.value.loading) return
         if (_state.value.items.isNotEmpty() && !force) return
+        if (notify && !RefreshFeedback.begin(RefreshFeedback.KEY_BREEZEMOON)) return
         _state.update { it.copy(loading = true, error = null) }
         viewModelScope.launch {
             if (_state.value.items.isEmpty()) {
@@ -4064,11 +4451,19 @@ class BreezemoonViewModel(private val repository: BreezemoonRepository) : ViewMo
                         error = null,
                     )
                 }
+                if (notify) RefreshFeedback.finish(RefreshFeedback.KEY_BREEZEMOON, true)
             } catch (error: Exception) {
                 _state.update {
                     it.copy(
                         loading = false,
                         error = if (it.items.isNotEmpty()) null else readableError(error),
+                    )
+                }
+                if (notify) {
+                    RefreshFeedback.finish(
+                        RefreshFeedback.KEY_BREEZEMOON,
+                        false,
+                        readableError(error),
                     )
                 }
             }
@@ -4465,6 +4860,7 @@ class AppViewModelFactory(private val container: AppContainer) : ViewModelProvid
                 container.emojiRepository,
                 container.imagePipeline,
                 container.uploadRepository,
+                container.emojiCache,
             ) as T
         modelClass.isAssignableFrom(UserProfileViewModel::class.java) ->
             UserProfileViewModel(container.userRepository) as T

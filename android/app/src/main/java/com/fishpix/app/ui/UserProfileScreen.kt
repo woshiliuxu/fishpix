@@ -789,10 +789,38 @@ fun MyContentScreen(
     onOpenArticle: (String) -> Unit,
     onOpenUser: (String) -> Unit,
     onRetry: () -> Unit,
+    onLoadMore: () -> Unit = {},
+    onOpenDraft: (Draft) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val section = state.section ?: return
+    val listState = rememberLazyListState()
+    val itemCount = when (section) {
+        MineSection.Collections, MineSection.Subscriptions -> state.articles.size
+        MineSection.Drafts -> state.drafts.size
+        MineSection.Columns -> state.columns.size
+        MineSection.Follows -> state.users.size
+        MineSection.FollowTags -> state.tags.size
+        MineSection.Bag -> state.bag.size
+        MineSection.Points -> state.points.size
+    }
+    val nearBottom by remember {
+        derivedStateOf {
+            val info = listState.layoutInfo
+            val last = info.visibleItemsInfo.lastOrNull()?.index ?: -1
+            last >= info.totalItemsCount - 3
+        }
+    }
+    // 滑到底部自动翻页，不再让用户点「加载更多」；失败后停住，由页脚的重试按钮手动再拉，避免死循环。
+    LaunchedEffect(nearBottom, state.section, state.loadingMore, state.hasMore, state.loadingMoreError, itemCount) {
+        if (nearBottom && state.hasMore && !state.loadingMore && !state.loading &&
+            state.loadingMoreError == null && itemCount > 0
+        ) {
+            onLoadMore()
+        }
+    }
     LazyColumn(
+        state = listState,
         modifier = modifier.fillMaxSize(),
         contentPadding = contentPadding,
     ) {
@@ -834,7 +862,9 @@ fun MyContentScreen(
                             )
                         }
                     } else {
-                        items(state.drafts, key = { it.id }) { draft -> DraftRow(draft) }
+                        items(state.drafts, key = { it.id }) { draft ->
+                            DraftRow(draft, onClick = { onOpenDraft(draft) })
+                        }
                     }
                 }
                 MineSection.Columns -> {
@@ -903,12 +933,43 @@ fun MyContentScreen(
                 }
             }
         }
+        // 分页页脚：积分流水等记录每页 20 条，没到底就不停。
+        if (!state.loading && state.error == null && section != MineSection.Bag) {
+            item(key = "my-content-more") {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    when {
+                        state.loadingMore -> Text(
+                            text = "正在加载更多…",
+                            fontSize = 13.sp,
+                            color = GlasmioTheme.colors.tertiaryContent,
+                        )
+                        state.loadingMoreError != null -> Text(
+                            text = "加载失败，点此重试",
+                            fontSize = 13.sp,
+                            color = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.clickable(onClick = onLoadMore),
+                        )
+                        state.hasMore -> Unit
+                        state.total > 0 -> Text(
+                            text = "已加载全部 ${state.total} 项",
+                            fontSize = 12.sp,
+                            color = GlasmioTheme.colors.tertiaryContent,
+                        )
+                    }
+                }
+            }
+        }
         item { Spacer(Modifier.height(24.dp)) }
     }
 }
 
 @Composable
-private fun DraftRow(draft: Draft) {
+private fun DraftRow(draft: Draft, onClick: () -> Unit = {}) {
     val colors = GlasmioTheme.colors
     Column(
         modifier = Modifier
@@ -917,6 +978,7 @@ private fun DraftRow(draft: Draft) {
             .padding(bottom = 10.dp)
             .clip(RoundedCornerShape(18.dp))
             .background(colors.elevatedBackground)
+            .clickable(onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 13.dp),
     ) {
         Text(

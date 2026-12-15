@@ -99,6 +99,18 @@ android {
     }
 }
 
+// 产物命名：FishPiX-v<versionName>-<versionCode>.apk，debug 包再加 -debug 后缀。
+// 本地打包与 CI 共用这一套规则（CI 用 -P 覆盖版本号时也会跟着变）。
+androidComponents {
+    onVariants { variant ->
+        val suffix = if (variant.buildType == "debug") "-debug" else ""
+        val base = "FishPiX-v${buildVersionName()}-${buildVersionCode()}$suffix"
+        variant.outputs.forEach { output ->
+            output.outputFileName.set("$base.apk")
+        }
+    }
+}
+
 dependencies {
     // glasmio-icons 走本地源码副本（按需打包 SF Symbols）。
     // 其余 Glasmio 模块的 AAR 会传递依赖 Maven 上的 glasmio-icons（完整 73MB 目录），必须排除。
@@ -132,6 +144,9 @@ dependencies {
     implementation(libs.coil.svg)
     // 统一 JSON 解码（FishpiApi 里手写 JSONObject 的新接口逐步迁到这里）。
     implementation(libs.kotlinx.serialization.json)
+    // 视频播放：Media3 ExoPlayer + 官方 PlayerView 控制条（TextureView 渲染，避开系统 VideoView/SurfaceView 在部分机型上的原生崩溃）。
+    implementation(libs.media3.exoplayer)
+    implementation(libs.media3.ui)
 
     testImplementation(libs.junit)
 

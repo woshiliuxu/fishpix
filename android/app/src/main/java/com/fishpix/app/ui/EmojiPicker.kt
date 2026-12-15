@@ -20,6 +20,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -82,13 +84,6 @@ fun EmojiPickerPanel(
     onFlash: (String) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
-    var tab by remember { mutableStateOf(EmojiTab.System) }
-
-    // 图片表情要逐组拉；系统表情在 load() 里已经一起拿回来了。
-    LaunchedEffect(state.myGroups) {
-        state.myGroups.forEach { onLoadGroup(it.id) }
-    }
-
     GlassSurface(
         modifier = modifier
             .fillMaxSize()
@@ -96,40 +91,21 @@ fun EmojiPickerPanel(
         backdrop = backdrop,
         shape = RoundedCornerShape(22.dp),
     ) {
-        Column(modifier = Modifier.fillMaxSize()) {
-            // 只剩这一行：系统表情 / 图片表情。再往下一行就是表情本身。
-            EmojiTabRow(selected = tab, onSelected = { tab = it })
-            when (tab) {
-                EmojiTab.System -> SystemEmojiGrid(
-                    state = state,
-                    onRetry = onRetry,
-                    onPick = { alias -> onPickText(":$alias:") },
-                    modifier = Modifier.weight(1f),
-                )
-                EmojiTab.Mine -> MyEmojiGrid(
-                    state = state,
-                    onRetry = onRetry,
-                    // 不要再往输入框插 `![](url)`：输入框是纯文本，只会显示那串 Markdown 源码。
-                    onPick = { item -> onPickImage(item.name, item.url) },
-                    onAddFromUri = onAddFromUri,
-                    onDelete = onDelete,
-                    onFlash = onFlash,
-                    modifier = Modifier.weight(1f),
-                )
-            }
-        }
+        EmojiPagerContent(
+            state = state,
+            onPickText = onPickText,
+            onPickImage = onPickImage,
+            onLoadGroup = onLoadGroup,
+            onRetry = onRetry,
+            onAddFromUri = onAddFromUri,
+            onDelete = onDelete,
+            onFlash = onFlash,
+            modifier = Modifier.fillMaxSize(),
+        )
     }
 }
 
-private enum class EmojiTab(val label: String) {
-    System("系统表情"),
-    Mine("图片表情"),
-}
-
-/**
- * 私信输入栏用的表情面板。主壳输入栏在玻璃层里用 [EmojiPickerPanel]；
- * 私信详情在内容层，没有玻璃 backdrop，所以这里只铺同样的两个 tab。
- */
+/** 私信输入栏用的表情面板。主壳输入栏在玻璃层里用 [EmojiPickerPanel]；直接铺两个分页。 */
 @Composable
 fun EmojiPickerBody(
     state: EmojiUiState,
@@ -142,39 +118,87 @@ fun EmojiPickerBody(
     onFlash: (String) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
-    var tab by rememberSaveable { mutableStateOf(EmojiTab.System) }
+    EmojiPagerContent(
+        state = state,
+        onPickText = onPickText,
+        onPickImage = onPickImage,
+        onLoadGroup = onLoadGroup,
+        onRetry = onRetry,
+        onAddFromUri = onAddFromUri,
+        onDelete = onDelete,
+        onFlash = onFlash,
+        modifier = modifier,
+    )
+}
+
+/**
+ * 两页左右滑：系统表情 / 图片表情。顶部图标只是指示 + 点击切换，滑动时分页与图标双向同步。
+ */
+@Composable
+private fun EmojiPagerContent(
+    state: EmojiUiState,
+    onPickText: (String) -> Unit,
+    onPickImage: (name: String, url: String) -> Unit,
+    onLoadGroup: (String) -> Unit,
+    onRetry: () -> Unit,
+    onAddFromUri: suspend (Uri) -> String,
+    onDelete: suspend (EmojiItem) -> String,
+    onFlash: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val scope = rememberCoroutineScope()
+    val pagerState = rememberPagerState(initialPage = EmojiTab.System.ordinal) { EmojiTab.entries.size }
+
+    // 图片表情要逐组拉；系统表情在 load() 里已经一起拿回来了。
+    LaunchedEffect(state.myGroups) {
+        state.myGroups.forEach { group ->
+            if (state.itemsByGroup[group.id] == null) onLoadGroup(group.id)
+        }
+    }
+
     Column(modifier = modifier) {
-        EmojiTabRow(selected = tab, onSelected = { tab = it })
-        when (tab) {
-            EmojiTab.System -> SystemEmojiGrid(
-                state = state,
-                onRetry = onRetry,
-                onPick = { alias -> onPickText(":$alias:") },
-                modifier = Modifier.weight(1f),
-            )
-            EmojiTab.Mine -> {
-                LaunchedEffect(state.myGroups) {
-                    state.myGroups.forEach { group ->
-                        if (state.itemsByGroup[group.id] == null) onLoadGroup(group.id)
-                    }
-                }
-                MyEmojiGrid(
+        EmojiTabRow(
+            selected = pagerState.currentPage,
+            onSelected = { index -> scope.launch { pagerState.animateScrollToPage(index) } },
+        )
+        HorizontalPager(
+            state = pagerState,
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f),
+            key = { it },
+        ) { page ->
+            when (EmojiTab.entries.getOrNull(page)) {
+                EmojiTab.System -> SystemEmojiGrid(
                     state = state,
                     onRetry = onRetry,
-                    onPick = { item -> onPickImage(item.name.ifBlank { "表情" }, item.url) },
+                    onPick = { alias -> onPickText(":$alias:") },
+                    modifier = Modifier.fillMaxSize(),
+                )
+                EmojiTab.Mine -> MyEmojiGrid(
+                    state = state,
+                    onRetry = onRetry,
+                    // 不要再往输入框插 `![](url)`：输入框是纯文本，只会显示那串 Markdown 源码。
+                    onPick = { item -> onPickImage(item.name, item.url) },
                     onAddFromUri = onAddFromUri,
                     onDelete = onDelete,
                     onFlash = onFlash,
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.fillMaxSize(),
                 )
+                null -> Unit
             }
         }
     }
 }
 
-/** 两个 tab 的切换。除了这一行，面板里不再有任何头部。 */
+private enum class EmojiTab(val symbol: String, val activeSymbol: String, val label: String) {
+    System("face.smiling", "face.smiling", "系统表情"),
+    Mine("heart", "heart.fill", "用户表情"),
+}
+
+/** 两个图标 tab。除了这一行，面板里不再有任何头部；点击切换，滑动分页时高亮自动跟随。 */
 @Composable
-private fun EmojiTabRow(selected: EmojiTab, onSelected: (EmojiTab) -> Unit) {
+private fun EmojiTabRow(selected: Int, onSelected: (Int) -> Unit) {
     val colors = GlasmioTheme.colors
     Row(
         modifier = Modifier
@@ -183,21 +207,24 @@ private fun EmojiTabRow(selected: EmojiTab, onSelected: (EmojiTab) -> Unit) {
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         EmojiTab.entries.forEach { entry ->
-            val active = entry == selected
-            Text(
-                text = entry.label,
-                style = MaterialTheme.typography.labelLarge,
-                fontSize = 13.sp,
-                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                color = if (active) colors.content else colors.secondaryContent,
+            val active = entry.ordinal == selected
+            Box(
                 modifier = Modifier
+                    .size(36.dp)
                     .clip(RoundedCornerShape(14.dp))
                     .background(
                         if (active) FishPiColors.AccentSoft else colors.systemGray5.copy(alpha = 0.6f)
                     )
-                    .clickable { onSelected(entry) }
-                    .padding(horizontal = 14.dp, vertical = 6.dp),
-            )
+                    .clickable { onSelected(entry.ordinal) },
+                contentAlignment = Alignment.Center,
+            ) {
+                SfIcon(
+                    systemName = if (active) entry.activeSymbol else entry.symbol,
+                    contentDescription = entry.label,
+                    size = 20.dp,
+                    tint = if (active) colors.content else colors.secondaryContent,
+                )
+            }
         }
     }
 }

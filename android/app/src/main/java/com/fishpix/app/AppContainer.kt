@@ -9,6 +9,7 @@ import com.fishpix.app.data.BreezemoonRepository
 import com.fishpix.app.data.ChatRealtimeClient
 import com.fishpix.app.data.ChatRepository
 import com.fishpix.app.data.ConversationRepository
+import com.fishpix.app.data.EmojiCacheStore
 import com.fishpix.app.data.EmojiRepository
 import com.fishpix.app.data.FishpiApi
 import com.fishpix.app.data.FollowRepository
@@ -33,6 +34,9 @@ class AppContainer(applicationContext: Context) {
     /** 磁盘响应缓存。里面是私有数据（通知、私信、资料），退出登录必须清。 */
     val cache = ResponseCache(applicationContext)
 
+    /** 表情目录快照：按账号数据，退出 / 切号必须清。 */
+    val emojiCache = EmojiCacheStore(applicationContext)
+
     /**
      * 昵称样式快照：须在 [api] 之后赋值，但又要在会话失效回调里清掉。
      * 用 lateinit 打断「api ↔ store」初始化环。
@@ -49,6 +53,7 @@ class AppContainer(applicationContext: Context) {
             // CookieJar 由 FishpiApi 在回调前自清；失效账号从多账号库里拿掉。
             session.clearExpiredCurrent()
             cache.clear()
+            emojiCache.clear()
             if (::membershipStylesStore.isInitialized) {
                 membershipStylesStore.clear()
             }
@@ -58,7 +63,7 @@ class AppContainer(applicationContext: Context) {
         membershipStylesStore = MembershipStylesStore(it)
     }
 
-    val authRepository = AuthRepository(api, session, cache, membershipStylesStore)
+    val authRepository = AuthRepository(api, session, cache, membershipStylesStore, emojiCache)
     val articleRepository = ArticleRepository(api)
     val chatRepository = ChatRepository(api)
     val profileRepository = ProfileRepository(api)

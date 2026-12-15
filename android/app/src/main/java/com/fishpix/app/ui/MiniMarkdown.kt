@@ -1,6 +1,7 @@
 package com.fishpix.app.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -20,10 +21,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalUriHandler
@@ -48,6 +53,7 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import io.github.neoruaa.glasmio.core.GlasmioTheme
 import io.github.neoruaa.glasmio.core.systemGray5
+import kotlin.math.max
 
 /**
  * 轻量 Markdown 渲染器。
@@ -75,6 +81,8 @@ internal sealed interface MiniBlock {
     data class Numbers(val items: List<String>) : MiniBlock
     data class Code(val code: String) : MiniBlock
     data class Picture(val url: String, val alt: String) : MiniBlock
+    /** 正文里的视频（B 站播放器 iframe / 直链 `<video>`），由文章页渲染成视频卡片。 */
+    data class Video(val url: String) : MiniBlock
     data object Rule : MiniBlock
     data class Table(val rows: List<List<String>>) : MiniBlock
 }
@@ -159,6 +167,13 @@ internal fun parseMiniBlocks(source: String): List<MiniBlock> {
 
             trimmed.isEmpty() -> {
                 flushParagraph()
+                i++
+            }
+
+            trimmed.startsWith(VIDEO_MARKER_PREFIX) -> {
+                flushParagraph()
+                val url = trimmed.removePrefix(VIDEO_MARKER_PREFIX).trim()
+                if (url.isNotEmpty()) out += MiniBlock.Video(url)
                 i++
             }
 
@@ -487,10 +502,14 @@ private fun buildMiniParts(
     codeStyle: SpanStyle,
     headingScale: Float,
     onOpenLink: (String) -> Unit,
+    articleSpacing: Boolean = false,
 ): List<MiniPart> {
     val parts = mutableListOf<MiniPart>()
     var builder = AnnotatedString.Builder()
     var pendingParagraphs = 0
+    val bodySp = bodyStyle.fontSize.value.coerceAtLeast(10f)
+    // 文章模式：用一行极小的占位空行控制块间距（仍然合成一个 AnnotatedString，不拆多个 Text）。
+    var afterGapSp: Float? = null
 
     fun flush() {
         if (builder.length > 0) {
@@ -498,11 +517,27 @@ private fun buildMiniParts(
             builder = AnnotatedString.Builder()
         }
         pendingParagraphs = 0
+        afterGapSp = null
     }
 
     /** 段落之间留一个空行；第一段前面不留。 */
-    fun separator() {
-        if (pendingParagraphs > 0 && builder.isNotEmpty()) builder.append('\n')
+    fun separator(gapSp: Float = bodySp * 0.6f) {
+        if (builder.length == 0) {
+            pendingParagraphs++
+            return
+        }
+        if (!articleSpacing) {
+            if (pendingParagraphs > 0) builder.append('\n')
+            pendingParagraphs++
+            return
+        }
+        val gap = afterGapSp ?: gapSp
+        afterGapSp = null
+        builder.append('\n')
+        val start = builder.length
+        builder.append('\u200B')
+        builder.addStyle(SpanStyle(fontSize = gap.coerceAtLeast(2f).sp), start, builder.length)
+        builder.append('\n')
         pendingParagraphs++
     }
 
@@ -514,19 +549,19 @@ private fun buildMiniParts(
     blocks.forEachIndexed { index, block ->
         when (block) {
             is MiniBlock.Paragraph -> {
-                separator()
+                separator(bodySp * 0.62f)
                 appendInline(block.text)
             }
 
             is MiniBlock.Heading -> {
-                separator()
+                separator(bodySp * 1.15f)
                 val level = block.level.coerceIn(1, 6)
                 val scale = when (level) {
-                    1 -> headingScale * 1.28f
-                    2 -> headingScale * 1.14f
+                    1 -> if (articleSpacing) headingScale * 1.22f else headingScale * 1.28f
+                    2 -> if (articleSpacing) headingScale * 1.12f else headingScale * 1.14f
                     3 -> headingScale
-                    4 -> headingScale * 0.92f
-                    else -> headingScale * 0.86f
+                    4 -> if (articleSpacing) headingScale * 0.94f else headingScale * 0.92f
+                    else -> if (articleSpacing) headingScale * 0.88f else headingScale * 0.86f
                 }
                 val start = builder.length
                 appendInline(block.text)
@@ -538,17 +573,28 @@ private fun buildMiniParts(
                     start,
                     builder.length,
                 )
+                if (articleSpacing) afterGapSp = bodySp * 0.45f
             }
 
             is MiniBlock.Quote -> {
-                separator()
+                separator(bodySp * 0.9f)
                 val muted = SpanStyle(color = bodyColor.copy(alpha = 0.72f))
                 val metaStyle = SpanStyle(
                     color = bodyColor.copy(alpha = 0.62f),
                     fontWeight = FontWeight.Medium,
                 )
                 block.lines.forEachIndexed { lineIndex, line ->
-                    if (lineIndex > 0) builder.append('\n')
+                    if (lineIndex > 0) {
+                        if (articleSpacing) {
+                            builder.append('\n')
+                            val gapStart = builder.length
+                            builder.append('\u200B')
+                            builder.addStyle(SpanStyle(fontSize = (bodySp * 0.28f).sp), gapStart, builder.length)
+                            builder.append('\n')
+                        } else {
+                            builder.append('\n')
+                        }
+                    }
                     val start = builder.length
                     val isMeta = lineIndex == 0 && line.startsWith("引用 @")
                     if (isMeta) {
@@ -564,9 +610,19 @@ private fun buildMiniParts(
             }
 
             is MiniBlock.Bullets -> {
-                separator()
+                separator(bodySp * 0.8f)
                 block.items.forEachIndexed { itemIndex, item ->
-                    if (itemIndex > 0) builder.append('\n')
+                    if (itemIndex > 0) {
+                        if (articleSpacing) {
+                            builder.append('\n')
+                            val gapStart = builder.length
+                            builder.append('\u200B')
+                            builder.addStyle(SpanStyle(fontSize = (bodySp * 0.28f).sp), gapStart, builder.length)
+                            builder.append('\n')
+                        } else {
+                            builder.append('\n')
+                        }
+                    }
                     val start = builder.length
                     builder.append("• ")
                     appendInline(item)
@@ -579,9 +635,19 @@ private fun buildMiniParts(
             }
 
             is MiniBlock.Numbers -> {
-                separator()
+                separator(bodySp * 0.8f)
                 block.items.forEachIndexed { itemIndex, item ->
-                    if (itemIndex > 0) builder.append('\n')
+                    if (itemIndex > 0) {
+                        if (articleSpacing) {
+                            builder.append('\n')
+                            val gapStart = builder.length
+                            builder.append('\u200B')
+                            builder.addStyle(SpanStyle(fontSize = (bodySp * 0.28f).sp), gapStart, builder.length)
+                            builder.append('\n')
+                        } else {
+                            builder.append('\n')
+                        }
+                    }
                     val start = builder.length
                     builder.append("${itemIndex + 1}. ")
                     appendInline(item)
@@ -594,27 +660,28 @@ private fun buildMiniParts(
             }
 
             is MiniBlock.Code -> {
-                separator()
+                separator(bodySp * 0.9f)
                 val start = builder.length
                 builder.append(block.code)
                 builder.addStyle(
                     codeStyle.copy(
-                        fontSize = (bodyStyle.fontSize.value * 0.92f).sp,
+                        fontSize = (bodyStyle.fontSize.value * 0.9f).sp,
                     ),
                     start,
                     builder.length,
                 )
+                if (articleSpacing) afterGapSp = bodySp * 0.9f
             }
 
             MiniBlock.Rule -> {
-                separator()
+                separator(bodySp * 1.0f)
                 val start = builder.length
                 builder.append("————————")
                 builder.addStyle(SpanStyle(color = bodyColor.copy(alpha = 0.35f)), start, builder.length)
             }
 
             is MiniBlock.Table -> {
-                separator()
+                separator(bodySp * 0.8f)
                 block.rows.forEachIndexed { rowIndex, row ->
                     if (rowIndex > 0) builder.append('\n')
                     val start = builder.length
@@ -630,6 +697,12 @@ private fun buildMiniParts(
             is MiniBlock.Picture -> {
                 flush()
                 parts += MiniPart.ImagePart(block.url, block.alt)
+            }
+
+            is MiniBlock.Video -> {
+                // 聊天室 / 评论没有视频卡片，降级成一个可点链接（点击仍会进播放器）。
+                separator(bodySp * 0.8f)
+                appendInline("[视频](${block.url})")
             }
         }
     }
@@ -672,6 +745,313 @@ private fun appendInlineNodes(
     }
 }
 
+// ───────────────────────────── 文章专用排版 ─────────────────────────────
+//
+// 对齐摸鱼派网页版 ArticleView.vue 里 `.body` 那套正文 CSS：
+//   正文 15px / 行高 1.85；p 段后 1.2em；h1/h2/h3 = 20/18/16px，上 1.5em、下 0.8em；
+//   引用块上下 1.2em、左 4px 强调色边；代码块 13.5px/1.6、内边距 14px；
+//   表格 14px、上下 1.2em；图片上下 1.2em；分隔线上下 1.5em。
+// 这里每个块是独立 Composable，块间距 = max(上一块的后距, 下一块的前距)，
+// 等价于 CSS 的 margin collapsing —— 不再用占位空行撑间距，避免忽远忽近。
+
+private sealed interface ArticleBlock {
+    val beforeEm: Float
+    val afterEm: Float
+
+    data class Paragraph(val text: AnnotatedString) : ArticleBlock {
+        override val beforeEm = 0f
+        override val afterEm = 1.2f
+    }
+    data class Heading(val level: Int, val text: AnnotatedString) : ArticleBlock {
+        override val beforeEm = 1.5f
+        override val afterEm = 0.8f
+    }
+    data class Quote(val text: AnnotatedString) : ArticleBlock {
+        override val beforeEm = 1.2f
+        override val afterEm = 1.2f
+    }
+    data class ListBlock(val items: List<AnnotatedString>) : ArticleBlock {
+        override val beforeEm = 1.2f
+        override val afterEm = 1.2f
+    }
+    data class Code(val code: String) : ArticleBlock {
+        override val beforeEm = 1.2f
+        override val afterEm = 1.2f
+    }
+    data class Table(val rows: List<List<AnnotatedString>>) : ArticleBlock {
+        override val beforeEm = 1.2f
+        override val afterEm = 1.2f
+    }
+    data class Picture(val url: String, val alt: String) : ArticleBlock {
+        override val beforeEm = 1.2f
+        override val afterEm = 1.2f
+    }
+    data class Video(val url: String) : ArticleBlock {
+        override val beforeEm = 1.2f
+        override val afterEm = 1.2f
+    }
+    data object Rule : ArticleBlock {
+        override val beforeEm = 1.5f
+        override val afterEm = 1.5f
+    }
+}
+
+private fun buildArticleBlocks(
+    blocks: List<MiniBlock>,
+    linkColor: Color,
+    codeStyle: SpanStyle,
+    bodyColor: Color,
+    onOpenLink: (String) -> Unit,
+): List<ArticleBlock> {
+    fun inline(src: String): AnnotatedString = buildAnnotatedString {
+        appendInlineNodes(this, parseInline(src), linkColor, codeStyle, onOpenLink)
+    }
+    val muted = SpanStyle(color = bodyColor.copy(alpha = 0.72f))
+    val mutedMeta = SpanStyle(color = bodyColor.copy(alpha = 0.62f), fontWeight = FontWeight.Medium)
+    val indent = ParagraphStyle(textIndent = TextIndent(firstLine = 0.sp, restLine = 16.sp))
+
+    return blocks.map { block ->
+        when (block) {
+            is MiniBlock.Paragraph -> ArticleBlock.Paragraph(inline(block.text))
+            is MiniBlock.Heading -> ArticleBlock.Heading(block.level, inline(block.text))
+            is MiniBlock.Quote -> ArticleBlock.Quote(buildAnnotatedString {
+                block.lines.forEachIndexed { index, line ->
+                    if (index > 0) append('\n')
+                    val isMeta = index == 0 && line.startsWith("引用 @")
+                    val start = length
+                    append(if (isMeta) "⌜ " else "│ ")
+                    appendInlineNodes(this, parseInline(line), linkColor, codeStyle, onOpenLink)
+                    addStyle(if (isMeta) mutedMeta else muted, start, length)
+                }
+            })
+            is MiniBlock.Bullets -> ArticleBlock.ListBlock(block.items.map { item ->
+                buildAnnotatedString {
+                    append("• ")
+                    appendInlineNodes(this, parseInline(item), linkColor, codeStyle, onOpenLink)
+                    addStyle(indent, 0, length)
+                }
+            })
+            is MiniBlock.Numbers -> ArticleBlock.ListBlock(block.items.mapIndexed { index, item ->
+                buildAnnotatedString {
+                    append("${index + 1}. ")
+                    appendInlineNodes(this, parseInline(item), linkColor, codeStyle, onOpenLink)
+                    addStyle(indent, 0, length)
+                }
+            })
+            is MiniBlock.Code -> ArticleBlock.Code(block.code)
+            is MiniBlock.Table -> ArticleBlock.Table(block.rows.map { row -> row.map { cell -> inline(cell) } })
+            is MiniBlock.Picture -> ArticleBlock.Picture(block.url, block.alt)
+            is MiniBlock.Video -> ArticleBlock.Video(block.url)
+            MiniBlock.Rule -> ArticleBlock.Rule
+        }
+    }
+}
+
+/** 文章页用它判断正文链接是否已有对应的视频卡片（有就在卡片原位播放）。 */
+internal fun extractVideoUrls(markdown: String): List<String> =
+    parseMiniBlocks(markdown).filterIsInstance<MiniBlock.Video>().map { it.url }
+
+@Composable
+internal fun ArticleMarkdown(
+    text: String,
+    bodyStyle: TextStyle,
+    color: Color,
+    modifier: Modifier = Modifier,
+    imageMaxHeight: Dp = 520.dp,
+    imageMinSize: Dp = 28.dp,
+    onImageClick: ((String) -> Unit)? = null,
+    onOpenLink: ((String) -> Unit)? = null,
+    /** 正文「B站链接」被点时，让匹配的视频卡片在原位开始内嵌播放。 */
+    inlineVideoTrigger: InlineVideoTrigger? = null,
+) {
+    val colors = GlasmioTheme.colors
+    val linkColor = fishPiLinkColor(LocalFishPiDark.current)
+    val bodySize = bodyStyle.fontSize.value.coerceAtLeast(10f)
+    val codeStyle = remember(colors, color, bodySize) {
+        SpanStyle(
+            fontFamily = FontFamily.Monospace,
+            fontSize = (bodySize * 0.9f).sp,
+            background = colors.systemGray5.copy(alpha = 0.75f),
+            color = color,
+        )
+    }
+    val uriHandler = LocalUriHandler.current
+    val onOpen: (String) -> Unit = remember(uriHandler, onOpenLink) {
+        { url ->
+            val abs = miniAbsoluteUrl(url)
+            if (onOpenLink != null) onOpenLink(abs)
+            else runCatching { uriHandler.openUri(abs) }
+        }
+    }
+    val blocks = remember(text) { parseMiniBlocks(text) }
+    val nodes = remember(blocks, linkColor, codeStyle, color, onOpen) {
+        buildArticleBlocks(blocks, linkColor, codeStyle, color, onOpen)
+    }
+    Column(modifier = modifier) {
+        nodes.forEachIndexed { index, block ->
+            val gapEm = if (index == 0) 0f else max(nodes[index - 1].afterEm, block.beforeEm)
+            key(index) {
+                Box(modifier = if (gapEm > 0f) Modifier.padding(top = (bodySize * gapEm).dp) else Modifier) {
+                    when (block) {
+                        is ArticleBlock.Paragraph -> Text(
+                            text = block.text,
+                            style = bodyStyle,
+                            color = color,
+                        )
+
+                        is ArticleBlock.Heading -> {
+                            val size = when (block.level) {
+                                1 -> bodySize + 5f
+                                2 -> bodySize + 3f
+                                3 -> bodySize + 1f
+                                4 -> bodySize
+                                else -> bodySize - 0.5f
+                            }
+                            val style = bodyStyle.copy(
+                                fontSize = size.sp,
+                                lineHeight = (size * 1.4f).sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            val headingModifier = if (block.level == 1) {
+                                Modifier
+                                    .fillMaxWidth()
+                                    .drawBehind {
+                                        val y = this.size.height - 0.5.dp.toPx()
+                                        drawLine(
+                                            color = colors.separator,
+                                            start = Offset(0f, y),
+                                            end = Offset(this.size.width, y),
+                                            strokeWidth = 0.5.dp.toPx(),
+                                        )
+                                    }
+                                    .padding(bottom = 6.dp)
+                            } else {
+                                Modifier.fillMaxWidth()
+                            }
+                            Text(text = block.text, style = style, color = color, modifier = headingModifier)
+                        }
+
+                        is ArticleBlock.Quote -> Text(
+                            text = block.text,
+                            style = bodyStyle,
+                            color = color,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(topEnd = 4.dp, bottomEnd = 4.dp))
+                                .background(colors.systemGray5.copy(alpha = 0.55f))
+                                .drawBehind {
+                                    drawRect(color = colors.accent, size = Size(4.dp.toPx(), this.size.height))
+                                }
+                                .padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 10.dp),
+                        )
+
+                        is ArticleBlock.ListBlock -> Column(
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            block.items.forEach { item ->
+                                Text(text = item, style = bodyStyle, color = color)
+                            }
+                        }
+
+                        is ArticleBlock.Code -> Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(colors.systemGray5.copy(alpha = 0.6f))
+                                .horizontalScroll(rememberScrollState())
+                                .padding(14.dp),
+                        ) {
+                            Text(
+                                text = block.code,
+                                style = bodyStyle.copy(
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = (bodySize - 1.5f).sp,
+                                    lineHeight = ((bodySize - 1.5f) * 1.6f).sp,
+                                ),
+                                color = color,
+                            )
+                        }
+
+                        is ArticleBlock.Table -> {
+                            val rows = block.rows
+                            val colCount = rows.maxOfOrNull { it.size } ?: 0
+                            if (colCount > 0) {
+                                val cellSize = (bodySize - 1f).coerceAtLeast(12f)
+                                val widths = remember(rows) {
+                                    List(colCount) { c ->
+                                        val longest = rows.maxOfOrNull { it.getOrNull(c)?.length ?: 0 } ?: 0
+                                        ((longest.coerceIn(2, 20) * 8.5f) + 24f).coerceIn(64f, 220f).dp
+                                    }
+                                }
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState()),
+                                ) {
+                                    rows.forEachIndexed { r, row ->
+                                        Row(
+                                            modifier = Modifier.background(
+                                                if (r == 0) colors.systemGray5.copy(alpha = 0.5f) else Color.Transparent,
+                                            ),
+                                        ) {
+                                            for (c in 0 until colCount) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .width(widths[c])
+                                                        .border(0.5.dp, colors.separator.copy(alpha = 0.5f))
+                                                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                                                ) {
+                                                    Text(
+                                                        text = row.getOrNull(c) ?: AnnotatedString(""),
+                                                        style = bodyStyle.copy(
+                                                            fontSize = cellSize.sp,
+                                                            lineHeight = (cellSize * 1.5f).sp,
+                                                            fontWeight = if (r == 0) FontWeight.SemiBold else FontWeight.Normal,
+                                                        ),
+                                                        color = color,
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        is ArticleBlock.Picture -> AsyncImage(
+                            model = block.url,
+                            contentDescription = block.alt.takeIf { it.isNotBlank() },
+                            contentScale = ContentScale.FillWidth,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = imageMinSize, max = imageMaxHeight)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(colors.systemGray5)
+                                .then(
+                                    if (onImageClick != null) Modifier.clickable { onImageClick(block.url) }
+                                    else Modifier,
+                                ),
+                        )
+
+                        is ArticleBlock.Video -> VideoCard(
+                            url = block.url,
+                            modifier = Modifier.fillMaxWidth(),
+                            inlineTrigger = inlineVideoTrigger,
+                        )
+
+                        ArticleBlock.Rule -> Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(1.dp)
+                                .background(colors.separator.copy(alpha = 0.5f)),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
 /**
  * 渲染一段 Markdown。
  *
@@ -699,9 +1079,11 @@ internal fun MiniMarkdown(
     onImageClick: ((String) -> Unit)? = null,
     /** 覆盖默认「直接浏览器打开」；文章页用来做站内跳转 / 外链确认。 */
     onOpenLink: ((String) -> Unit)? = null,
+    /** 文章正文专用手机排版：块级间距用可控的占位空行，标题/列表/引用呼吸感更均匀。 */
+    articleSpacing: Boolean = false,
 ) {
     val colors = GlasmioTheme.colors
-    val linkColor = colors.accent
+    val linkColor = fishPiLinkColor(LocalFishPiDark.current)
     val codeStyle = remember(colors, color) {
         SpanStyle(
             fontFamily = FontFamily.Monospace,
@@ -725,11 +1107,13 @@ internal fun MiniMarkdown(
             blocks.none { hasInlineMarkup((it as MiniBlock.Paragraph).text) }
     }
     // 纯文本走纯 String 快路径，白算 parts 没有意义，直接跳过构建。
-    val visible = remember(text, bodyStyle, color, linkColor, codeStyle, headingScale, plainOnly) {
+    val visible = remember(text, bodyStyle, color, linkColor, codeStyle, headingScale, plainOnly, articleSpacing) {
         if (plainOnly) {
             emptyList()
         } else {
-            val parts = buildMiniParts(blocks, bodyStyle, color, linkColor, codeStyle, headingScale, onOpen)
+            val parts = buildMiniParts(
+                blocks, bodyStyle, color, linkColor, codeStyle, headingScale, onOpen, articleSpacing,
+            )
             if (showImages) parts else parts.filterNot { it is MiniPart.ImagePart }
         }
     }

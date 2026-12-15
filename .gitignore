@@ -29,6 +29,12 @@ android/release.jks
 *.jks
 *.keystore
 
+# 本机密钥（签名等），禁止进仓
+.secrets/
+# 本地分析/临时产物
+.history/
+.tmp-tree-*.json
+
 # APK / 本地产物（出包走 GitHub Actions）
 *.apk
 *.aab

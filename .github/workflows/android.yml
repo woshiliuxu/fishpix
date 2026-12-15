@@ -54,17 +54,32 @@ jobs:
           chmod +x ./gradlew
           ./gradlew lintDebug --console=plain
 
+      - name: 读取版本号
+        id: version
+        run: |
+          VERSION=$(sed -n 's/^versionName=//p' android/version.properties)
+          CODE=$(sed -n 's/^versionCode=//p' android/version.properties)
+          echo "name=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "code=$CODE" >> "$GITHUB_OUTPUT"
+          echo "debug_apk=FishPiX-v${VERSION}-${CODE}-debug.apk" >> "$GITHUB_OUTPUT"
+
       - name: 构建 Debug APK
         working-directory: android
         run: |
           chmod +x ./gradlew
           ./gradlew assembleDebug --console=plain
 
+      - name: 校验 Debug 产物命名
+        run: |
+          # Gradle 产物名统一为 FishPiX-v<versionName>-<versionCode>-debug.apk。
+          test -f "android/app/build/outputs/apk/debug/${{ steps.version.outputs.debug_apk }}"
+          ls -lh "android/app/build/outputs/apk/debug/${{ steps.version.outputs.debug_apk }}"
+
       - name: 上传 Debug APK
         uses: actions/upload-artifact@v4
         with:
           name: fishpix-debug
-          path: android/app/build/outputs/apk/debug/*.apk
+          path: android/app/build/outputs/apk/debug/${{ steps.version.outputs.debug_apk }}
           if-no-files-found: error
 
   release:
@@ -101,6 +116,18 @@ jobs:
         if: env.KEYSTORE_BASE64 != ''
         run: echo "$KEYSTORE_BASE64" | base64 -d > android/release.jks
 
+      - name: 计算版本号
+        id: version
+        run: |
+          # tag 形如 v3.0.1 → versionName 3.0.1
+          VERSION="${GITHUB_REF_NAME#v}"
+          # versionCode 必须 ≥15（1.x 最后一版是 14）。用 30000 起步，给 3.x 留足空间。
+          CODE=$((30000 + ${GITHUB_RUN_NUMBER}))
+          echo "name=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "code=$CODE" >> "$GITHUB_OUTPUT"
+          echo "apk=FishPiX-v${VERSION}-${CODE}.apk" >> "$GITHUB_OUTPUT"
+          echo "构建 $VERSION ($CODE)"
+
       - name: 构建 Release APK
         working-directory: android
         env:
@@ -109,21 +136,22 @@ jobs:
           FISHPIX_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           FISHPIX_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          # tag 形如 v3.0.1 → versionName 3.0.1
-          VERSION="${GITHUB_REF_NAME#v}"
-          # versionCode 必须 ≥15（1.x 最后一版是 14）。用 30000 起步，给 3.x 留足空间。
-          CODE=$((30000 + ${GITHUB_RUN_NUMBER}))
-          echo "构建 $VERSION ($CODE)"
           chmod +x ./gradlew
           ./gradlew assembleRelease \
-            -Pfishpix.versionName="$VERSION" \
-            -Pfishpix.versionCode="$CODE" \
+            -Pfishpix.versionName="${{ steps.version.outputs.name }}" \
+            -Pfishpix.versionCode="${{ steps.version.outputs.code }}" \
             --console=plain
+
+      - name: 校验 Release 产物命名
+        run: |
+          # Gradle 产物名统一为 FishPiX-v<versionName>-<versionCode>.apk。
+          test -f "android/app/build/outputs/apk/release/${{ steps.version.outputs.apk }}"
+          ls -lh "android/app/build/outputs/apk/release/${{ steps.version.outputs.apk }}"
 
       - name: 上传到 GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          files: android/app/build/outputs/apk/release/*.apk
+          files: android/app/build/outputs/apk/release/${{ steps.version.outputs.apk }}
           # 更新弹窗直接展示 Release body（截取约 500 字），必须写中文用户能看懂的说明。
           # 不要用 generate_release_notes：自动生成的是英文 commit 列表，对用户无意义。
           body_path: android/RELEASE_NOTES.md

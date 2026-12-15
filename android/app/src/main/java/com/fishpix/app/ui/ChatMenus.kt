@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
@@ -41,6 +42,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
@@ -55,6 +57,14 @@ import io.github.neoruaa.glasmio.core.systemGray5
 import io.github.neoruaa.glasmio.icons.SfIcon
 import io.github.neoruaa.glasmio.ui.GlasmioBottomSheet
 import kotlin.math.roundToInt
+
+/** 详情页未领取时主数字下的说明：和创建接口的 money 含义一致。 */
+internal fun redPacketDetailMoneyCaption(type: String): String = when (type) {
+    "average" -> "每份积分"
+    "specify" -> "专属每份积分"
+    "rockPaperScissors" -> "奖池积分"
+    else -> "总积分"
+}
 
 // ═════════════════════════ P0-2 长按菜单 ═════════════════════════
 
@@ -316,6 +326,7 @@ fun RedPacketComposerSheet(
                     placeholder = "32 - 10240",
                     singleLine = true,
                     autoFocus = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     trailing = {
                         Text(
                             text = "积分",
@@ -375,6 +386,7 @@ fun RedPacketComposerSheet(
                         onValueChange = { count = it.filter { c -> c.isDigit() }.take(3) },
                         placeholder = "1 - 100",
                         singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
@@ -546,7 +558,7 @@ fun RedPacketRecipientRow(
                 systemName = "checkmark",
                 contentDescription = "已选",
                 size = 14.dp,
-                tint = FishPiColors.Accent,
+                tint = fishPiAccentInk(LocalFishPiDark.current),
             )
         }
     }
@@ -581,7 +593,7 @@ internal fun SheetToggleChip(
             fontSize = 13.sp,
             color = when {
                 !enabled -> colors.tertiaryContent
-                selected -> FishPiColors.AccentInk
+                selected -> FishPiColors.OnAccent
                 else -> colors.content
             },
             maxLines = 1,
@@ -704,11 +716,25 @@ fun RedPacketDetailSheet(
                         fontSize = 22.sp,
                         color = Color.White.copy(alpha = 0.9f),
                     )
-                    else -> Text(
-                        text = "??",
-                        fontSize = 34.sp,
-                        color = Color.White.copy(alpha = 0.85f),
-                    )
+                    else -> {
+                        // 未领取也要把金额亮出来：猜拳/心跳要出拳、扣分前必须看得见奖池。
+                        val shown = if (detail.averageMoney > 0) detail.averageMoney else detail.money
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text(
+                                text = if (shown > 0) "$shown" else "??",
+                                fontSize = 34.sp,
+                                fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
+                                color = Color.White,
+                            )
+                            if (shown > 0) {
+                                Text(
+                                    text = redPacketDetailMoneyCaption(detail.type),
+                                    fontSize = 12.sp,
+                                    color = Color.White.copy(alpha = 0.8f),
+                                )
+                            }
+                        }
+                    }
                 }
                 if (earned != null && alreadyClaimed) {
                     Text(
@@ -731,7 +757,11 @@ fun RedPacketDetailSheet(
             if (isRockPaper && !alreadyClaimed && !soldOut) {
                 Spacer(Modifier.height(14.dp))
                 Text(
-                    text = "出拳定金额，赢家多拿",
+                    text = if (detail.money > 0) {
+                        "奖池 ${detail.money} 积分 · 出拳定金额，赢家多拿"
+                    } else {
+                        "出拳定金额，赢家多拿"
+                    },
                     fontSize = 12.sp,
                     color = colors.secondaryContent,
                 )
@@ -840,7 +870,7 @@ private fun RedPacketClaimRow(
                 Text(
                     text = name,
                     fontSize = 14.sp,
-                    color = if (isMine) FishPiColors.AccentInk else colors.content,
+                    color = if (isMine) fishPiAccentInk(LocalFishPiDark.current) else colors.content,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false),
@@ -851,7 +881,7 @@ private fun RedPacketClaimRow(
                         text = "手气王",
                         fontSize = 10.sp,
                         lineHeight = 10.sp,
-                        color = FishPiColors.AccentInk,
+                        color = fishPiAccentInk(LocalFishPiDark.current),
                         style = LocalTextStyle.current.merge(
                             TextStyle(
                                 platformStyle = PlatformTextStyle(includeFontPadding = false),
@@ -885,7 +915,7 @@ private fun RedPacketClaimRow(
             fontSize = 14.sp,
             color = when {
                 claim.amount < 0 -> MaterialTheme.colorScheme.error
-                isBest -> FishPiColors.AccentInk
+                isBest -> fishPiAccentInk(LocalFishPiDark.current)
                 else -> colors.content
             },
         )

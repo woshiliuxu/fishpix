@@ -87,7 +87,13 @@ object FishPiColors {
 
     /** 徽标底色：辅助色的低透明度淡底，只在小面积用 */
     val AccentSoft = Color(0x42F0D35E)
-    val AccentInk = Color(0xFF8A6A00)
+    /** 淡黄 / 浅色底上的强调文字（白天用，对比度约 6:1） */
+    val AccentInk = Color(0xFF7A5B00)
+    /** 品牌黄实心块上的文字与图标：深棕墨色，对比度约 8.8:1（不要再用 AccentInk 压黄底） */
+    val OnAccent = Color(0xFF3D2F00)
+    /** 正文 / 评论 / 私信里的链接：独立蓝色，不再复用品牌黄（白底 5.3:1） */
+    val LinkLight = Color(0xFF1667D9)
+    val LinkDark = Color(0xFF7CB7FF)
     val GoodSoft = Color(0x2634C759)
     val GoodInk = Color(0xFF1B7A34)
     val DangerSoft = Color(0x1FFF3B30)
@@ -110,7 +116,20 @@ object FishPiColors {
     /** 红包卡：红金渐变，接口 card.redPacket 的默认皮肤 */
     val RedPacketTop = Color(0xFFE8503A)
     val RedPacketBottom = Color(0xFFC9301F)
+    // 已领完：变淡降饱和但仍能压住文字的暖红，和还能领的鲜红一眼区分
+    val RedPacketDoneTop = Color(0xFFE28374)
+    val RedPacketDoneBottom = Color(0xFFC25849)
+    /** 已领完封面的文字 / 图标：深枣红，浅底上清晰（白字在浅粉上对比不足） */
+    val RedPacketDoneInk = Color(0xFF2E100C)
 }
+
+/** 淡底上的强调文字：白天深金墨、暗夜亮黄，保证两种主题都压得住底色。 */
+fun fishPiAccentInk(dark: Boolean): Color =
+    if (dark) FishPiColors.AccentDark else FishPiColors.AccentInk
+
+/** 链接颜色：白天蓝墨、暗夜亮蓝。 */
+fun fishPiLinkColor(dark: Boolean): Color =
+    if (dark) FishPiColors.LinkDark else FishPiColors.LinkLight
 
 @Composable
 fun FishPiTheme(

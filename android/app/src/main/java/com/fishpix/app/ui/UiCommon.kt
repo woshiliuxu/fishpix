@@ -1,5 +1,10 @@
 package com.fishpix.app.ui
 
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -27,6 +32,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -45,6 +51,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.toArgb
@@ -68,14 +75,59 @@ import coil.request.ImageRequest
 import com.fishpix.app.FishPiApplication
 import com.fishpix.app.data.FishpiApi
 import com.fishpix.app.data.Medal
+import com.fishpix.app.state.RefreshFeedback
 import io.github.neoruaa.glasmio.core.GlasmioTheme
 import io.github.neoruaa.glasmio.core.systemGray5
 import io.github.neoruaa.glasmio.icons.SfIcon
+import io.github.neoruaa.glasmio.ui.GlasmioIconButton
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 import kotlinx.coroutines.delay
+
+/**
+ * 带刷新反馈的顶栏刷新按钮：点击后图标持续旋转、禁止重复触发；
+ * 刷新结束由 RefreshFeedback 弹「已刷新 / 刷新失败：原因」轻提示。
+ */
+@Composable
+fun RefreshIconButton(
+    key: String,
+    contentDescription: String,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    val running by RefreshFeedback.running.collectAsState()
+    val active = key in running
+    GlasmioIconButton(
+        onClick = { if (!active) onClick() },
+        modifier = modifier,
+    ) {
+        if (active) {
+            val transition = rememberInfiniteTransition(label = "refresh")
+            val angle by transition.animateFloat(
+                initialValue = 0f,
+                targetValue = 360f,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(durationMillis = 760, easing = LinearEasing),
+                ),
+                label = "refresh_angle",
+            )
+            SfIcon(
+                systemName = "arrow.clockwise",
+                contentDescription = contentDescription,
+                size = 18.dp,
+                modifier = Modifier.rotate(angle),
+            )
+        } else {
+            SfIcon(
+                systemName = "arrow.clockwise",
+                contentDescription = contentDescription,
+                size = 18.dp,
+            )
+        }
+    }
+}
 
 /**
  * 未读数量。宽高用同一个直径，单数字是正圆；两位数字只横向变宽。
@@ -402,7 +454,7 @@ fun PlainPillButton(
         text = text,
         style = MaterialTheme.typography.labelLarge,
         fontWeight = FontWeight.SemiBold,
-        color = if (enabled) FishPiColors.AccentInk else colors.tertiaryContent,
+        color = if (enabled) FishPiColors.OnAccent else colors.tertiaryContent,
         modifier = modifier
             .clip(RoundedCornerShape(18.dp))
             .background(if (enabled) FishPiColors.Accent else disabledBackground)
@@ -540,6 +592,7 @@ fun StatusDot(
         com.fishpix.app.state.ChatConnection.Connected -> Color(0xFF34C759)
         com.fishpix.app.state.ChatConnection.Connecting -> Color(0xFFFFB020)
         com.fishpix.app.state.ChatConnection.Disconnected,
+        com.fishpix.app.state.ChatConnection.Limited,
         com.fishpix.app.state.ChatConnection.Expired,
         com.fishpix.app.state.ChatConnection.Error,
         -> Color(0xFFFF3B30)
@@ -574,6 +627,8 @@ fun PlainTextField(
     trailing: (@Composable () -> Unit)? = null,
     /** 弹层打开时立刻拉焦点并弹键盘，省掉再点一次。 */
     autoFocus: Boolean = false,
+    /** autoFocus 的延迟毫秒数；给 sheet 展开动画留时间，避免动画中途弹键盘导致二次测量、跳动。 */
+    autoFocusDelayMs: Long = 80,
     /** 获得焦点时回调（私信/聊天室用来收起表情面板）。 */
     onFocus: (() -> Unit)? = null,
     /**
@@ -601,7 +656,7 @@ fun PlainTextField(
     if (autoFocus) {
         LaunchedEffect(Unit) {
             // sheet 动画还没落稳就 requestFocus 经常吃不到，稍等一帧再弹。
-            delay(80)
+            delay(autoFocusDelayMs)
             runCatching { focusRequester.requestFocus() }
             keyboard?.show()
         }

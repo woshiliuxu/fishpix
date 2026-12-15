@@ -56,6 +56,8 @@ data class ArticleDetail(
     val rewarded: Boolean = false,
     val rewardContent: String = "",
     val rewardContentHtml: String = "",
+    /** 打赏人数（UniApp 的 rewardedCnt）；v3 详情当前不返回该字段时为 0，供有值时展示。 */
+    val rewardedCnt: Int = 0,
 )
 
 data class Pagination(
@@ -381,10 +383,34 @@ data class Draft(
     val summary: String,
     val tags: String,
     val type: Int = 0,
+    val columnId: String = "",
     val columnTitle: String = "",
     val chapterNo: Int = 0,
     val createdAt: Long,
     val updatedAt: Long,
+)
+
+/** GET /api/v3/me/drafts/{draftId} —— 草稿详情（含正文与全部发布选项）。 */
+data class DraftDetail(
+    val id: String,
+    val title: String,
+    val content: String = "",
+    val thoughtContent: String = "",
+    val tags: String = "",
+    val type: Int = 0,
+    val columnId: String = "",
+    val columnTitle: String = "",
+    val chapterNo: Int = 0,
+    val rewardContent: String = "",
+    val rewardPoint: Int = 0,
+    val qnaOfferPoint: Int = 0,
+    val commentable: Boolean = true,
+    val anonymous: Boolean = false,
+    val notifyFollowers: Boolean = false,
+    val showInList: Boolean = true,
+    val statement: Int = 0,
+    val createdAt: Long = 0,
+    val updatedAt: Long = 0,
 )
 
 data class DraftPage(

@@ -4,6 +4,7 @@ import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -32,6 +33,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.neoruaa.glasmio.core.GlasmioTheme
@@ -152,7 +154,8 @@ fun TopicEditSheet(
     onDismiss: () -> Unit,
 ) {
     val colors = GlasmioTheme.colors
-    var draft by remember(current) { mutableStateOf(current) }
+    // 只在进入弹窗时取一次当前话题：弹窗开着期间外部刷新不能把用户正在改的草稿冲掉。
+    var draft by remember { mutableStateOf(current) }
     val tooLong = draft.length > 64
     fun submit() {
         if (saving) return
@@ -186,6 +189,8 @@ fun TopicEditSheet(
                 placeholder = "今天摸什么鱼？",
                 singleLine = true,
                 autoFocus = true,
+                // 等 sheet 展开动画落稳再要焦点弹键盘，否则和展开动画互相触发重测量，整张弹窗会跳。
+                autoFocusDelayMs = 380L,
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                 keyboardActions = KeyboardActions(onDone = { submit() }),
                 trailing = {
@@ -203,24 +208,22 @@ fun TopicEditSheet(
                     // 内边距必须在 background 之后：背景铺满整块，文字才不贴边。
                     .padding(horizontal = 14.dp, vertical = 12.dp),
             )
-            if (error != null) {
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    text = error,
-                    style = MaterialTheme.typography.bodySmall,
-                    fontSize = 12.sp,
-                    color = MaterialTheme.colorScheme.error,
-                )
-            } else if (tooLong) {
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    text = "话题最多 64 个字符",
-                    style = MaterialTheme.typography.bodySmall,
-                    fontSize = 12.sp,
-                    color = MaterialTheme.colorScheme.error,
-                )
+            // 固定预留一行错误提示位：出现/消失不改变弹窗高度，避免 fitContent 二次测量导致按钮整体跳动。
+            val hint = error ?: if (tooLong) "话题最多 64 个字符" else null
+            Spacer(Modifier.height(6.dp))
+            Box(modifier = Modifier.fillMaxWidth().height(18.dp)) {
+                if (hint != null) {
+                    Text(
+                        text = hint,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.error,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(10.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.End,

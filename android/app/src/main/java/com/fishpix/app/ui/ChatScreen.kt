@@ -245,6 +245,8 @@ fun ChatScreen(
     onUnseenCountChange: (Int) -> Unit = {},
     /** 主壳里那枚圆钮点一下就把这个 token +1，这里接住并真正滚到底。 */
     scrollToBottomToken: Int = 0,
+    /** 点掉「同账号连接数已满」提示。 */
+    onDismissConnectionHint: () -> Unit = {},
     /**
      * 本页当前是否可见。
      *
@@ -658,6 +660,59 @@ fun ChatScreen(
                     }
                 }
                 }
+            }
+        }
+        // 同一账号实时连接数已满（最多 8 条，含网页/其他设备）：认证被服务端拒绝，
+        // 顶部给出说明并让用户去关掉别处；重新连上后 ViewModel 会自动清掉这条提示。
+        val connectionHint = state.connectionHint
+        if (!connectionHint.isNullOrBlank()) {
+            val isDark = LocalFishPiDark.current
+            val hintInk = fishPiAccentInk(isDark)
+            val hintBg = if (isDark) FishPiColors.Accent.copy(alpha = 0.16f) else Color(0xFFFFF6DF)
+            val hintBorder = if (isDark) {
+                FishPiColors.Accent.copy(alpha = 0.35f)
+            } else {
+                FishPiColors.Accent.copy(alpha = 0.60f)
+            }
+            val hintShape = RoundedCornerShape(12.dp)
+            Row(
+                modifier = Modifier
+                    .padding(contentPadding)
+                    .padding(horizontal = 12.dp, vertical = 2.dp)
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .clip(hintShape)
+                    .background(hintBg)
+                    .border(1.dp, hintBorder, hintShape)
+                    .padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                SfIcon(
+                    systemName = "exclamationmark.triangle",
+                    contentDescription = null,
+                    size = 16.dp,
+                    tint = hintInk,
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = connectionHint,
+                    style = MaterialTheme.typography.bodySmall,
+                    fontSize = 12.5.sp,
+                    lineHeight = 17.sp,
+                    color = hintInk,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    text = "知道了",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = hintInk,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable(onClick = onDismissConnectionHint)
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                )
             }
         }
         // 停在历史位置时来新消息：不抢滚动。回到底部的圆钮是 Glasmio 原生玻璃按钮，
@@ -1297,6 +1352,153 @@ private fun splitChatBlocks(content: String): List<ChatBlock> {
     return blocks
 }
 
+/** 解析后的引用块：引用人、摘要文字、保留的图片，以及引用之后的回复正文。 */
+private data class ChatQuoteBlock(
+    val name: String,
+    val text: String,
+    val imageUrls: List<String>,
+    val rest: String,
+)
+
+/**
+ * 识别消息开头的引用协议（`##### 引用 @xxx` + `> ...` 引用行）。
+ *
+ * 引用块里的图片以前会被 splitChatBlocks 拽到引用外面变成普通图片；
+ * 现在单独解析成引用卡片内的缩略图，正文只渲染引用之后的回复内容。
+ */
+private fun parseChatQuoteBlock(content: String): ChatQuoteBlock? {
+    val lines = content.replace("\r\n", "\n").split('\n')
+    val firstIndex = lines.indexOfFirst { it.isNotBlank() }
+    if (firstIndex < 0) return null
+    val header = lines[firstIndex].trim()
+    if (!header.contains("引用 @")) return null
+    val name = Regex("""引用\s+@([^\s\[]+)""").find(header)?.groupValues?.get(1).orEmpty()
+    val quoteLines = mutableListOf<String>()
+    var index = firstIndex + 1
+    while (index < lines.size) {
+        val line = lines[index]
+        val trimmed = line.trimStart()
+        if (trimmed.startsWith(">")) {
+            quoteLines += trimmed.removePrefix(">").removePrefix(" ")
+            index++
+        } else if (trimmed.isEmpty() && quoteLines.isEmpty()) {
+            index++
+        } else {
+            break
+        }
+    }
+    if (quoteLines.isEmpty()) return null
+    val body = quoteLines.joinToString("\n").trim()
+    val images = MarkdownImage.findAll(body)
+        .map { absoluteUrl(it.groupValues[2]) }
+        .filter { it.isNotBlank() }
+        .distinct()
+        .toList()
+    val text = body.replace(MarkdownImage, "")
+        .replace(Regex("""\s+"""), " ")
+        .trim()
+    val rest = lines.drop(index).joinToString("\n").trim()
+    return ChatQuoteBlock(
+        name = name.ifBlank { "摸鱼友" },
+        text = text,
+        imageUrls = images,
+        rest = rest,
+    )
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun ChatQuoteCard(
+    quote: ChatQuoteBlock,
+    color: Color,
+    onOpenImage: (List<String>, Int) -> Unit,
+    onLongPressImage: (String, Rect) -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            // 用正文色做半透明底，深色自己的气泡 / 浅色对方气泡都能自然适配。
+            .background(color.copy(alpha = 0.09f))
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        Text(
+            text = "引用 @${quote.name}",
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Medium,
+            color = color.copy(alpha = 0.72f),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (quote.imageUrls.isNotEmpty()) {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                quote.imageUrls.take(2).forEachIndexed { index, url ->
+                    var bounds by remember(url) { mutableStateOf(Rect.Zero) }
+                    AsyncImage(
+                        model = url,
+                        contentDescription = "引用图片",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .size(64.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(color.copy(alpha = 0.08f))
+                            .onGloballyPositioned { coordinates -> bounds = coordinates.boundsInRoot() }
+                            .combinedClickable(
+                                onClick = { onOpenImage(quote.imageUrls, index) },
+                                onLongClick = { onLongPressImage(url, bounds) },
+                            ),
+                    )
+                }
+            }
+        }
+        if (quote.text.isNotBlank()) {
+            Text(
+                text = quote.text,
+                fontSize = 13.sp,
+                lineHeight = 18.sp,
+                color = color.copy(alpha = 0.88f),
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
+private fun ChatBlocksContent(
+    content: String,
+    color: Color,
+    textStyle: androidx.compose.ui.text.TextStyle,
+    onOpenImage: (List<String>, Int) -> Unit,
+    onOpenLink: ((String) -> Unit)?,
+    onLongPressImage: (String, Rect) -> Unit,
+) {
+    val blocks = remember(content) { splitChatBlocks(content) }
+    // 整条消息里的图合成一组，预览时可左右滑（对齐 UniApp previewImage urls）。
+    val gallery = remember(blocks) {
+        blocks.filterIsInstance<ChatBlock.Images>().flatMap { it.urls }
+    }
+    if (blocks.size == 1 && blocks.first() is ChatBlock.Textual) {
+        MarkdownText((blocks.first() as ChatBlock.Textual).text, color, textStyle, onOpenLink)
+        return
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        blocks.forEach { block ->
+            when (block) {
+                is ChatBlock.Textual -> MarkdownText(block.text, color, textStyle, onOpenLink)
+                is ChatBlock.Images -> ChatImageGroup(
+                    urls = block.urls,
+                    gallery = gallery,
+                    onOpenImage = onOpenImage,
+                    onLongPressImage = onLongPressImage,
+                )
+            }
+        }
+    }
+}
+
 @Composable
 internal fun ChatRichContent(
     raw: String,
@@ -1329,29 +1531,36 @@ internal fun ChatRichContent(
         Text(text = "［非文本消息］", style = textStyle)
         return
     }
-    val blocks = remember(content) { splitChatBlocks(content) }
-    // 整条消息里的图合成一组，预览时可左右滑（对齐 UniApp previewImage urls）。
-    val gallery = remember(blocks) {
-        blocks.filterIsInstance<ChatBlock.Images>().flatMap { it.urls }
-    }
-    if (blocks.size == 1 && blocks.first() is ChatBlock.Textual) {
-        MarkdownText((blocks.first() as ChatBlock.Textual).text, color, textStyle, onOpenLink)
-        return
-    }
-
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        blocks.forEach { block ->
-            when (block) {
-                is ChatBlock.Textual -> MarkdownText(block.text, color, textStyle, onOpenLink)
-                is ChatBlock.Images -> ChatImageGroup(
-                    urls = block.urls,
-                    gallery = gallery,
+    val quote = remember(content) { parseChatQuoteBlock(content) }
+    if (quote != null) {
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            ChatQuoteCard(
+                quote = quote,
+                color = color,
+                onOpenImage = onOpenImage,
+                onLongPressImage = onLongPressImage,
+            )
+            if (quote.rest.isNotBlank()) {
+                ChatBlocksContent(
+                    content = quote.rest,
+                    color = color,
+                    textStyle = textStyle,
                     onOpenImage = onOpenImage,
+                    onOpenLink = onOpenLink,
                     onLongPressImage = onLongPressImage,
                 )
             }
         }
+        return
     }
+    ChatBlocksContent(
+        content = content,
+        color = color,
+        textStyle = textStyle,
+        onOpenImage = onOpenImage,
+        onOpenLink = onOpenLink,
+        onLongPressImage = onLongPressImage,
+    )
 }
 
 /** 图片组：单图按自身比例收到上限内，多图排 2 列方格；单击看大图，长按出消息胶囊。 */
@@ -1477,7 +1686,7 @@ private fun ReactionChip(item: ReactionItem) {
             style = MaterialTheme.typography.labelSmall,
             fontSize = 11.5.sp,
             color = if (item.selected) {
-                FishPiColors.AccentInk
+                fishPiAccentInk(LocalFishPiDark.current)
             } else {
                 GlasmioTheme.colors.secondaryContent
             },
@@ -1501,17 +1710,20 @@ private fun ChatCardView(
 
 @Composable
 private fun RedPacketCard(card: ChatCard, onClick: () -> Unit = {}) {
-    // 渐变必须铺在整块卡片上：只铺上半部分的话，下半部分「已领取」那条的半透明黑
+    // 全部领完（份数 > 0 且已领数 >= 总份数）才换成压暗的封面；自己领过但还有剩余仍保持鲜红。
+    val soldOut = card.rpCount > 0 && card.rpGot >= card.rpCount
+    val gradient = if (soldOut) {
+        listOf(FishPiColors.RedPacketDoneTop, FishPiColors.RedPacketDoneBottom)
+    } else {
+        listOf(FishPiColors.RedPacketTop, FishPiColors.RedPacketBottom)
+    }
+    // 渐变必须铺在整块卡片上：只铺上半部分的话，下半部分那条半透明黑
     // 会透出页面底色，变成一块灰条。
     Column(
         modifier = Modifier
             .width(220.dp)
             .clip(RoundedCornerShape(16.dp))
-            .background(
-                Brush.linearGradient(
-                    listOf(FishPiColors.RedPacketTop, FishPiColors.RedPacketBottom)
-                )
-            )
+            .background(Brush.linearGradient(gradient))
             .clickable(enabled = onClick != {}, onClick = onClick),
     ) {
         Row(
@@ -1524,7 +1736,7 @@ private fun RedPacketCard(card: ChatCard, onClick: () -> Unit = {}) {
                 systemName = "gift.fill",
                 contentDescription = null,
                 size = 30.dp,
-                tint = Color.White,
+                tint = if (soldOut) FishPiColors.RedPacketDoneInk.copy(alpha = 0.9f) else Color.White,
             )
             Spacer(Modifier.width(11.dp))
             Column {
@@ -1533,28 +1745,52 @@ private fun RedPacketCard(card: ChatCard, onClick: () -> Unit = {}) {
                     style = MaterialTheme.typography.bodyLarge,
                     fontSize = 15.5.sp,
                     fontWeight = FontWeight.SemiBold,
-                    color = Color.White,
+                    color = if (soldOut) FishPiColors.RedPacketDoneInk else Color.White,
                     maxLines = 1,
                 )
                 Text(
                     text = "摸鱼派红包 · ${redPacketTypeLabel(card.rpType)}",
                     style = MaterialTheme.typography.labelSmall,
                     fontSize = 12.sp,
-                    color = Color.White.copy(alpha = 0.82f),
+                    color = if (soldOut) FishPiColors.RedPacketDoneInk.copy(alpha = 0.78f)
+                    else Color.White.copy(alpha = 0.82f),
                 )
             }
         }
-        Text(
-            text = "已领取 ${card.rpGot} / ${card.rpCount} 份",
-            style = MaterialTheme.typography.labelSmall,
-            fontSize = 11.5.sp,
-            color = Color.White.copy(alpha = 0.92f),
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(Color.Black.copy(alpha = 0.18f))
+                .background(if (soldOut) Color.White.copy(alpha = 0.12f) else Color.Black.copy(alpha = 0.18f))
                 .padding(horizontal = 15.dp, vertical = 7.dp),
-        )
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                text = if (card.rpMoney > 0) redPacketCardMoneyText(card) else "",
+                style = MaterialTheme.typography.labelSmall,
+                fontSize = 11.5.sp,
+                fontWeight = if (card.rpMoney > 0) FontWeight.SemiBold else FontWeight.Normal,
+                color = if (soldOut) FishPiColors.RedPacketDoneInk else Color(0xFFFFE08A),
+                maxLines = 1,
+            )
+            Text(
+                text = if (soldOut) "已领完 ${card.rpGot}/${card.rpCount}" else "已领 ${card.rpGot}/${card.rpCount} 份",
+                style = MaterialTheme.typography.labelSmall,
+                fontSize = 11.5.sp,
+                color = if (soldOut) FishPiColors.RedPacketDoneInk.copy(alpha = 0.88f)
+                else Color.White.copy(alpha = 0.92f),
+                maxLines = 1,
+            )
+        }
     }
+}
+
+/** 卡片上的金额：普通/专属是每份金额，其余类型是总额；猜拳明确写奖池。 */
+private fun redPacketCardMoneyText(card: ChatCard): String = when (card.rpType) {
+    "average" -> "${card.rpMoney} 积分/份"
+    "specify" -> "${card.rpMoney} 积分/份"
+    "rockPaperScissors" -> "奖池 ${card.rpMoney} 积分"
+    else -> "${card.rpMoney} 积分"
 }
 
 internal fun redPacketTypeLabel(type: String): String = when (type) {
@@ -1782,6 +2018,15 @@ fun OnlineUsersSheet(
                     color = colors.tertiaryContent,
                     modifier = Modifier.padding(top = 2.dp),
                 )
+                if (connection == ChatConnection.Limited) {
+                    Text(
+                        text = "同一账号的连接数已满，请关闭其他设备或网页上的摸鱼派",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontSize = 12.5.sp,
+                        color = fishPiAccentInk(LocalFishPiDark.current),
+                        modifier = Modifier.padding(top = 4.dp),
+                    )
+                }
             }
 
             if (users.isEmpty()) {

@@ -387,6 +387,7 @@ class FishpiApi(
         rewarded = json.optBoolean("rewarded"),
         rewardContent = json.optString("rewardContent"),
         rewardContentHtml = json.optString("rewardContentHtml"),
+        rewardedCnt = json.optInt("rewardedCnt"),
     )
 
     private fun parseArticleInteractions(json: JSONObject): ArticleInteractions {
@@ -1425,6 +1426,7 @@ private fun parseChatCard(messageType: String, json: JSONObject?): ChatCard {
                 summary = json.optString("summary"),
                 tags = json.optString("tags"),
                 type = json.optInt("type"),
+                columnId = json.optString("columnId"),
                 columnTitle = json.optString("columnTitle"),
                 chapterNo = json.optInt("chapterNo"),
                 createdAt = json.optLong("createdAt"),
@@ -1432,6 +1434,85 @@ private fun parseChatCard(messageType: String, json: JSONObject?): ChatCard {
             )
         }
         return DraftPage(items, parsePagination(data.optJSONObject("pagination")))
+    }
+
+    /** GET /api/v3/me/drafts/{draftId} —— 草稿详情（正文与全部选项）。 */
+    suspend fun getDraftDetail(draftId: String): DraftDetail {
+        val root = execute(
+            Request.Builder()
+                .url("$BASE_URL/me/drafts/$draftId")
+                .withAuth()
+                .get()
+                .build()
+        )
+        val data = root.optJSONObject("data") ?: JSONObject()
+        return DraftDetail(
+            id = data.id("id").ifBlank { draftId },
+            title = data.optString("title"),
+            content = data.optString("content"),
+            thoughtContent = data.optString("thoughtContent"),
+            tags = data.optString("tags"),
+            type = data.optInt("type"),
+            columnId = data.optString("columnId"),
+            columnTitle = data.optString("columnTitle"),
+            chapterNo = data.optInt("chapterNo"),
+            rewardContent = data.optString("rewardContent"),
+            rewardPoint = data.optInt("rewardPoint"),
+            qnaOfferPoint = data.optInt("qnaOfferPoint"),
+            commentable = if (data.has("commentable")) data.optBoolean("commentable", true) else true,
+            anonymous = data.optBoolean("anonymous"),
+            notifyFollowers = data.optBoolean("notifyFollowers"),
+            showInList = if (data.has("showInList")) data.optInt("showInList", 1) != 0 else true,
+            statement = data.optInt("statement"),
+            createdAt = data.optLong("createdAt"),
+            updatedAt = data.optLong("updatedAt"),
+        )
+    }
+
+    /** PUT /api/v3/me/drafts/{draftId} —— 完整替换草稿。 */
+    suspend fun updateDraft(
+        draftId: String,
+        title: String,
+        content: String,
+        tags: String,
+        type: Int,
+        columnId: String,
+        columnTitle: String,
+        chapterNo: Int,
+        rewardContent: String,
+        rewardPoint: Int,
+        commentable: Boolean,
+        anonymous: Boolean,
+        notifyFollowers: Boolean,
+        showInList: Boolean,
+        statement: Int,
+        idempotencyKey: String,
+    ) {
+        val body = JSONObject()
+            .put("title", title)
+            .put("content", content)
+            .put("thoughtContent", "")
+            .put("tags", tags)
+            .put("type", type)
+            .put("columnId", columnId)
+            .put("columnTitle", columnTitle)
+            .put("chapterNo", if (chapterNo > 0) chapterNo.toString() else "")
+            .put("rewardContent", rewardContent)
+            .put("rewardPoint", rewardPoint)
+            .put("qnaOfferPoint", 0)
+            .put("commentable", commentable)
+            .put("anonymous", anonymous)
+            .put("notifyFollowers", notifyFollowers)
+            .put("showInList", if (showInList) 1 else 0)
+            .put("statement", statement)
+        execute(
+            Request.Builder()
+                .url("$BASE_URL/me/drafts/$draftId")
+                .withAuth()
+                .header("Idempotency-Key", idempotencyKey)
+                .put(body.toString().toRequestBody(jsonMediaType))
+                .build()
+        )
     }
 
     /** GET /api/v3/me/columns */
@@ -1928,11 +2009,37 @@ private fun parseChatCard(messageType: String, json: JSONObject?): ChatCard {
 
     private fun parseComment(json: JSONObject): Comment {
         val author = json.author()
-        val vote = when (json.optString("vote").lowercase()) {
+        // v3 列表评论把赞踩 / 感谢 / 表态统一挂在 `interactions` 下：
+        // vote:{id,vote,upCount,downCount}、thanks:{id,thanked,thankCount,thankPoint}、reactions:{...}。
+        // 旧版顶层 vote/voteCount/thanksCount/thankedByMe/reactions 只作兜底。
+        val interactions = json.optJSONObject("interactions")
+        val voteNode = interactions?.optJSONObject("vote")
+        val thanksNode = interactions?.optJSONObject("thanks")
+        val voteRaw = when {
+            voteNode != null -> if (voteNode.isNull("vote")) "" else voteNode.optString("vote")
+            else -> json.optString("vote")
+        }
+        val voteState = when (voteRaw.lowercase()) {
             "up" -> 1
             "down" -> -1
-            else -> json.optInt("vote", 0)
+            else -> voteRaw.toIntOrNull() ?: 0
         }
+        val voteCount = voteNode?.optInt("upCount")?.takeIf { it > 0 }
+            ?: json.optInt("voteCount").takeIf { it > 0 }
+            ?: json.optJSONObject("voteSummary")?.optInt("up")?.takeIf { it > 0 }
+            ?: 0
+        val thanked = thanksNode?.let { it.optBoolean("thanked") } ?: (
+            json.optBoolean("thanked") || json.optBoolean("thankedByMe")
+            )
+        val thanksCount = (if (thanksNode != null && !thanksNode.isNull("thankCount")) {
+            thanksNode.optInt("thankCount")
+        } else {
+            null
+        }) ?: json.optInt("thanksCount")
+        val reactions = parseReactions(
+            interactions?.optJSONObject("reactions") ?: json.optJSONObject("reactions"),
+            json.optBoolean("reactionsUnavailable"),
+        )
         return Comment(
             id = json.id("id"),
             articleId = json.id("articleId"),
@@ -1949,15 +2056,11 @@ private fun parseChatCard(messageType: String, json: JSONObject?): ChatCard {
             authorUserName = author.userName,
             authorAvatarUrl = author.avatarUrl,
             anonymous = json.optBoolean("anonymous"),
-            voteState = vote,
-            voteCount = json.optInt("voteCount").takeIf { it > 0 }
-                ?: json.optJSONObject("voteSummary")?.optInt("up")?.takeIf { it > 0 } ?: 0,
-            thanked = json.optBoolean("thanked") || json.optBoolean("thankedByMe"),
-            thanksCount = json.optInt("thanksCount"),
-            reactions = parseReactions(
-                json.optJSONObject("reactions"),
-                json.optBoolean("reactionsUnavailable"),
-            ),
+            voteState = voteState,
+            voteCount = voteCount,
+            thanked = thanked,
+            thanksCount = thanksCount,
+            reactions = reactions,
         )
     }
 
@@ -1968,11 +2071,19 @@ private fun parseChatCard(messageType: String, json: JSONObject?): ChatCard {
             }
         }.orEmpty()
 
-    /** GET /api/v3/articles/{articleId}/comments —— 评论列表（第 1 页附带优质评论）。 */
-    suspend fun getArticleComments(articleId: String, page: Int = 1, size: Int = 20): CommentPage {
+    /**
+     * GET /api/v3/articles/{articleId}/comments —— 评论列表（第 1 页附带优质评论）。
+     * [sort] 默认 `latest`：评论区新的在上面；接口默认 `oldest` 会把最新评论压到最后一页。
+     */
+    suspend fun getArticleComments(
+        articleId: String,
+        page: Int = 1,
+        size: Int = 20,
+        sort: String = "latest",
+    ): CommentPage {
         val root = execute(
             Request.Builder()
-                .url("$BASE_URL/articles/$articleId/comments?p=$page&size=$size")
+                .url("$BASE_URL/articles/$articleId/comments?p=$page&size=$size&sort=$sort")
                 .withAuth()
                 .get()
                 .build()
@@ -2196,6 +2307,8 @@ private fun parseChatCard(messageType: String, json: JSONObject?): ChatCard {
         statement: Int,
         goodPost: Boolean,
         idempotencyKey: String,
+        rewardPoint: Int = 0,
+        rewardContent: String = "",
     ): String {
         val body = JSONObject()
             .put("title", title)
@@ -2208,6 +2321,10 @@ private fun parseChatCard(messageType: String, json: JSONObject?): ChatCard {
             .put("statement", statement)
             .put("goodPost", goodPost)
         if (tags.isNotBlank()) body.put("tags", tags)
+        if (rewardPoint > 0) {
+            body.put("rewardPoint", rewardPoint)
+            body.put("rewardContent", rewardContent)
+        }
         val root = execute(
             Request.Builder()
                 .url("$BASE_URL/articles")
@@ -2233,6 +2350,8 @@ private fun parseChatCard(messageType: String, json: JSONObject?): ChatCard {
         commentable: Boolean,
         statement: Int,
         idempotencyKey: String,
+        rewardPoint: Int = 0,
+        rewardContent: String = "",
     ) {
         val body = JSONObject()
             .put("title", title)
@@ -2241,6 +2360,10 @@ private fun parseChatCard(messageType: String, json: JSONObject?): ChatCard {
             .put("type", type)
             .put("commentable", commentable)
             .put("statement", statement)
+        if (rewardPoint > 0) {
+            body.put("rewardPoint", rewardPoint)
+            body.put("rewardContent", rewardContent)
+        }
         execute(
             Request.Builder()
                 .url("$BASE_URL/articles/$articleId")

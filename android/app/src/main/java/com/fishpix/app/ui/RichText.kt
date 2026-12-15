@@ -98,6 +98,43 @@ fun absoluteUrl(url: String): String {
 }
 
 /**
+ * 文章正文专用清洗：在 [normalizeRichText] 之前把视频嵌入挑出来。
+ *
+ * - B 站 iframe（`player.bilibili.com/player.html?...`）与 `<video src="...mp4">`
+ *   变成一行 [VIDEO_MARKER_PREFIX] 标记，交给文章排版渲染成视频卡片；
+ * - 其它 iframe/audio/embed 照旧降级成可点链接。
+ * 围栏代码块先挖出来保护，代码示例里的 `<iframe>` 不会被误转。
+ */
+fun normalizeArticleRichText(raw: String): String {
+    if (raw.isEmpty()) return raw
+    val codeBlocks = mutableListOf<String>()
+    var text = FencedCode.replace(raw) { match ->
+        val token = "\u0000CODE${codeBlocks.size}\u0000"
+        codeBlocks += match.value
+        token
+    }
+    fun rewriteEmbed(match: MatchResult): String {
+        val tag = match.groupValues[1].lowercase()
+        val rawUrl = match.groupValues[2].trim()
+        val url = rawUrl.replace("&amp;", "&").replace("&#38;", "&")
+        return when {
+            parseBilibiliVideo(url) != null -> "\n\n$VIDEO_MARKER_PREFIX$url\n\n"
+            tag == "video" && isDirectVideoUrl(url) -> "\n\n$VIDEO_MARKER_PREFIX$url\n\n"
+            else -> "\n\n[嵌入内容](${absoluteUrl(rawUrl)})\n\n"
+        }
+    }
+    text = EmbedTag.replace(text, ::rewriteEmbed)
+    text = SelfClosingEmbed.replace(text, ::rewriteEmbed)
+    var result = normalizeRichText(text)
+    if (codeBlocks.isNotEmpty()) {
+        result = Regex("\u0000CODE(\\d+)\u0000").replace(result) { match ->
+            codeBlocks.getOrNull(match.groupValues[1].toInt()) ?: match.value
+        }
+    }
+    return result
+}
+
+/**
  * 把混着 HTML 的富文本规整成 Markdown 友好的纯文本 + Markdown 图片/链接。
  * 对本来就是纯文本的内容是幂等的。
  */

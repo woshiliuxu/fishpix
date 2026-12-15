@@ -19,6 +19,7 @@ class AuthRepository(
     private val session: SessionManager,
     private val cache: ResponseCache? = null,
     private val membershipStylesStore: MembershipStylesStore? = null,
+    private val emojiCache: EmojiCacheStore? = null,
 ) {
     suspend fun login(nameOrEmail: String, password: String, mfaCode: String): LoginOutcome {
         return try {
@@ -46,9 +47,10 @@ class AuthRepository(
         // 否则在途 401 会拿旧 Cookie 刷出新 token，表现成「退出后又登录、还跳聊天室」。
         api.clearSessionArtifacts()
         session.clear()
-        // 主动退出：缓存里是上一个账号的通知 / 私信 / 资料，必须一起清。
+        // 主动退出：缓存里是上一个账号的通知 / 私信 / 资料 / 表情快照，必须一起清。
         cache?.clear()
         membershipStylesStore?.clear()
+        emojiCache?.clear()
     }
 
     /** 当前会话先入库，再清活动态去登录页；已保存的其它账号不动。 */
@@ -58,6 +60,7 @@ class AuthRepository(
         api.clearSessionArtifacts()
         cache?.clear()
         membershipStylesStore?.clear()
+        emojiCache?.clear()
     }
 
     /** 切到已保存账号；成功返回 true。 */
@@ -70,6 +73,7 @@ class AuthRepository(
         api.restoreSessionCookies(target.cookies)
         cache?.clear()
         membershipStylesStore?.clear()
+        emojiCache?.clear()
         return true
     }
 
@@ -80,6 +84,7 @@ class AuthRepository(
             session.clear()
             cache?.clear()
             membershipStylesStore?.clear()
+            emojiCache?.clear()
         } else {
             session.removeSaved(userName)
         }
@@ -286,9 +291,12 @@ class ArticleComposerRepository(private val api: FishpiApi) {
         statement: Int,
         goodPost: Boolean,
         idempotencyKey: String,
+        rewardPoint: Int = 0,
+        rewardContent: String = "",
     ): String = api.postArticle(
         title, content, tags, type, anonymous, notifyFollowers,
         showInList, commentable, statement, goodPost, idempotencyKey,
+        rewardPoint = rewardPoint, rewardContent = rewardContent,
     )
 
     suspend fun edit(
@@ -300,7 +308,35 @@ class ArticleComposerRepository(private val api: FishpiApi) {
         commentable: Boolean,
         statement: Int,
         idempotencyKey: String,
-    ) = api.editArticle(articleId, title, content, tags, type, commentable, statement, idempotencyKey)
+        rewardPoint: Int = 0,
+        rewardContent: String = "",
+    ) = api.editArticle(
+        articleId, title, content, tags, type, commentable, statement, idempotencyKey,
+        rewardPoint = rewardPoint, rewardContent = rewardContent,
+    )
+
+    suspend fun updateDraft(
+        draftId: String,
+        title: String,
+        content: String,
+        tags: String,
+        type: Int,
+        columnId: String,
+        columnTitle: String,
+        chapterNo: Int,
+        rewardContent: String,
+        rewardPoint: Int,
+        commentable: Boolean,
+        anonymous: Boolean,
+        notifyFollowers: Boolean,
+        showInList: Boolean,
+        statement: Int,
+        idempotencyKey: String,
+    ) = api.updateDraft(
+        draftId, title, content, tags, type, columnId, columnTitle, chapterNo,
+        rewardContent, rewardPoint, commentable, anonymous, notifyFollowers,
+        showInList, statement, idempotencyKey,
+    )
 }
 
 /** 关注 / 取关。 */
@@ -438,21 +474,23 @@ class UserRepository(private val api: FishpiApi) {
 
 /** 「我的内容」八个入口背后的真实接口。 */
 class MyContentRepository(private val api: FishpiApi) {
-    suspend fun loadCollections(): ArticlePage = api.getMyCollections()
+    suspend fun loadCollections(page: Int = 1): ArticlePage = api.getMyCollections(page = page)
 
-    suspend fun loadSubscriptions(): ArticlePage = api.getMySubscriptions()
+    suspend fun loadSubscriptions(page: Int = 1): ArticlePage = api.getMySubscriptions(page = page)
 
-    suspend fun loadDrafts(): DraftPage = api.getMyDrafts()
+    suspend fun loadDrafts(page: Int = 1): DraftPage = api.getMyDrafts(page = page)
 
-    suspend fun loadColumns(): ColumnPage = api.getMyColumns()
+    suspend fun loadDraftDetail(draftId: String): DraftDetail = api.getDraftDetail(draftId)
 
-    suspend fun loadFollows(): UserBriefPage = api.getMyFollows()
+    suspend fun loadColumns(page: Int = 1): ColumnPage = api.getMyColumns(page = page)
 
-    suspend fun loadFollowTags(): TagBriefPage = api.getMyFollowTags()
+    suspend fun loadFollows(page: Int = 1): UserBriefPage = api.getMyFollows(page = page)
+
+    suspend fun loadFollowTags(page: Int = 1): TagBriefPage = api.getMyFollowTags(page = page)
 
     suspend fun loadBag(): List<BagItem> = api.getMyBag()
 
-    suspend fun loadPoints(): PointPage = api.getMyPoints()
+    suspend fun loadPoints(page: Int = 1): PointPage = api.getMyPoints(page = page)
 
     // ── P1：签到动作 / 昨日活跃度奖励 ──
 }
