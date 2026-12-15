@@ -119,10 +119,16 @@ jobs:
       - name: 计算版本号
         id: version
         run: |
-          # tag 形如 v3.0.1 → versionName 3.0.1
+          # tag 形如 v3.0.8 → versionName 3.0.8
           VERSION="${GITHUB_REF_NAME#v}"
-          # versionCode 必须 ≥15（1.x 最后一版是 14）。用 30000 起步，给 3.x 留足空间。
-          CODE=$((30000 + ${GITHUB_RUN_NUMBER}))
+          # tag 必须与 version.properties 的 versionName 一致，避免发错版本。
+          FILE_VERSION=$(sed -n 's/^versionName=//p' android/version.properties)
+          if [ "$FILE_VERSION" != "$VERSION" ]; then
+            echo "::error::tag $GITHUB_REF_NAME 与 android/version.properties 的 $FILE_VERSION 不一致"
+            exit 1
+          fi
+          # versionCode 以 version.properties 为单一来源：必须大于上一版（含内部迭代版本），才能覆盖安装升级。
+          CODE=$(sed -n 's/^versionCode=//p' android/version.properties)
           echo "name=$VERSION" >> "$GITHUB_OUTPUT"
           echo "code=$CODE" >> "$GITHUB_OUTPUT"
           echo "apk=FishPiX-v${VERSION}-${CODE}.apk" >> "$GITHUB_OUTPUT"
