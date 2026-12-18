@@ -106,6 +106,13 @@ class ResponseCache(context: Context) {
         )
     }
 
+    /** 删除一条缓存（例如互动状态变化后作废文章详情）。 */
+    fun remove(key: String) {
+        runCatching {
+            helper.writableDatabase.delete("http_cache", "key = ?", arrayOf(key))
+        }.onFailure { Log.w(TAG, "删缓存失败：${it.javaClass.simpleName}") }
+    }
+
     /** 退出登录 / 会话失效时调用：里面全是私有数据。 */
     fun clear() {
         runCatching {

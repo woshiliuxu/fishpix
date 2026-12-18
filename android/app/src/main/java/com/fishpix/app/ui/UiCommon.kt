@@ -1,5 +1,29 @@
 package com.fishpix.app.ui
 
+import android.view.HapticFeedbackConstants
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntRect
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupPositionProvider
+import androidx.compose.ui.window.PopupProperties
+import kotlin.math.roundToInt
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -64,6 +88,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import android.widget.ImageView
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -257,12 +282,14 @@ private fun AvatarImage(
 }
 
 /**
- * 勋章 SVG。
+ * 勋章 SVG + 长按介绍小窗。
  *
  * - [userName] 为空：走 `/me/medals/image`（含隐藏勋章，需登录）
  * - [userName] 有值：走公开 `/users/{userName}/medals/image`
  * - 没有 `medal.id` 时退回文字 Badge，避免空请求
+ * - 长按弹一个轻量小窗（贴在勋章旁边），展示名称、类型、说明与有效期
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun MedalImage(
     medal: Medal,
@@ -280,6 +307,9 @@ fun MedalImage(
         return
     }
     val context = LocalContext.current
+    val haptic = rememberFishPiHaptic()
+    var showInfo by remember(medal.id) { mutableStateOf(false) }
+    var anchor by remember(medal.id) { mutableStateOf<IntRect?>(null) }
     val url = remember(medal.id, userName, size) {
         if (userName.isNullOrBlank()) {
             FishpiApi.medalImageUrlMe(medal.id, size)
@@ -293,13 +323,251 @@ fun MedalImage(
             .crossfade(true)
             .build()
     }
-    AsyncImage(
-        model = request,
-        contentDescription = medal.name,
-        contentScale = ContentScale.Fit,
+    Box(
         modifier = modifier
             .height(height)
-            .widthIn(min = height, max = height * 3.6f),
+            .combinedClickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = {},
+                onLongClick = {
+                    haptic(true)
+                    showInfo = true
+                },
+            )
+            .onGloballyPositioned { coords ->
+                val rect = coords.boundsInWindow()
+                anchor = IntRect(
+                    left = rect.left.roundToInt(),
+                    top = rect.top.roundToInt(),
+                    right = rect.right.roundToInt(),
+                    bottom = rect.bottom.roundToInt(),
+                )
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        AsyncImage(
+            model = request,
+            contentDescription = medal.name,
+            contentScale = ContentScale.Fit,
+            modifier = Modifier
+                .height(height)
+                .widthIn(min = height, max = height * 3.6f),
+        )
+    }
+    if (showInfo) {
+        val rect = anchor
+        if (rect != null) {
+            MedalInfoPopup(
+                medal = medal,
+                anchor = rect,
+                userName = userName,
+                onDismiss = { showInfo = false },
+            )
+        }
+    }
+}
+
+/** 勋章长按介绍：小窗贴近被按的勋章，不挡屏、不打断浏览。 */
+@Composable
+private fun MedalInfoPopup(
+    medal: Medal,
+    anchor: IntRect,
+    userName: String?,
+    onDismiss: () -> Unit,
+) {
+    val colors = GlasmioTheme.colors
+    val density = LocalDensity.current
+    val margin = with(density) { 10.dp.roundToPx() }
+    val gap = with(density) { 8.dp.roundToPx() }
+    val provider = remember(anchor, margin, gap) {
+        object : PopupPositionProvider {
+            override fun calculatePosition(
+                anchorBounds: IntRect,
+                windowSize: IntSize,
+                layoutDirection: LayoutDirection,
+                popupContentSize: IntSize,
+            ): IntOffset {
+                val a = if (anchor.width > 0) anchor else anchorBounds
+                var x = a.left + a.width / 2 - popupContentSize.width / 2
+                x = x.coerceIn(margin, (windowSize.width - popupContentSize.width - margin).coerceAtLeast(margin))
+                var y = a.bottom + gap
+                if (y + popupContentSize.height > windowSize.height - margin) {
+                    y = (a.top - gap - popupContentSize.height).coerceAtLeast(margin)
+                }
+                return IntOffset(x, y)
+            }
+        }
+    }
+    Popup(
+        popupPositionProvider = provider,
+        onDismissRequest = onDismiss,
+        properties = PopupProperties(focusable = true),
+    ) {
+        Column(
+            modifier = Modifier
+                .widthIn(max = 252.dp)
+                .shadow(14.dp, RoundedCornerShape(16.dp))
+                .clip(RoundedCornerShape(16.dp))
+                .background(colors.elevatedBackground)
+                .border(0.5.dp, colors.separator, RoundedCornerShape(16.dp))
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                MedalInfoIcon(medal = medal, userName = userName)
+                Spacer(Modifier.width(10.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = medal.name,
+                        fontSize = 15.sp,
+                        lineHeight = 19.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.content,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (medal.type.isNotBlank()) {
+                        Text(
+                            text = medal.type,
+                            fontSize = 11.5.sp,
+                            lineHeight = 14.sp,
+                            color = colors.tertiaryContent,
+                            modifier = Modifier.padding(top = 2.dp),
+                        )
+                    }
+                }
+            }
+            val desc = medal.description.trim()
+            if (desc.isNotBlank()) {
+                Text(
+                    text = desc,
+                    fontSize = 13.sp,
+                    lineHeight = 18.sp,
+                    color = colors.secondaryContent,
+                    modifier = Modifier.padding(top = 10.dp),
+                )
+            }
+            val expiry = when {
+                medal.expiresAt <= 0L -> "永久有效"
+                else -> "有效期至 " + SimpleDateFormat("yyyy-MM-dd", Locale.getDefault())
+                    .format(Date(medal.expiresAt))
+            }
+            Text(
+                text = expiry,
+                fontSize = 11.5.sp,
+                lineHeight = 14.sp,
+                color = colors.tertiaryContent,
+                modifier = Modifier.padding(top = 8.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun MedalInfoIcon(medal: Medal, userName: String?) {
+    val context = LocalContext.current
+    // 接口 size 只接受 full / mini，传 medium 会 422，图片拿不到 → 气泡左边空白。
+    val url = remember(medal.id, userName) {
+        if (userName.isNullOrBlank()) FishpiApi.medalImageUrlMe(medal.id, "mini")
+        else FishpiApi.medalImageUrlUser(userName, medal.id, "mini")
+    }
+    AsyncImage(
+        model = remember(url, context) {
+            ImageRequest.Builder(context).data(url).crossfade(true).build()
+        },
+        contentDescription = null,
+        contentScale = ContentScale.Fit,
+        modifier = Modifier.height(36.dp).widthIn(min = 36.dp, max = 96.dp),
+    )
+}
+
+/** 统一触觉反馈：轻反馈（CLOCK_TICK）与确认反馈（CONFIRM）。跟随系统触觉开关。 */
+@Composable
+internal fun rememberFishPiHaptic(): (Boolean) -> Unit {
+    val view = LocalView.current
+    return remember(view) {
+        { strong ->
+            runCatching {
+                view.performHapticFeedback(
+                    if (strong) HapticFeedbackConstants.CONFIRM else HapticFeedbackConstants.CLOCK_TICK,
+                )
+            }
+        }
+    }
+}
+
+/**
+ * 互动按钮统一按压反馈：按下轻微缩小回弹 + 点击震动，[active] 从 false 变 true 时图标弹一下。
+ * 自绘 chip / 图标按钮 / 胶囊动作都用它，点击行为写在内部，避免「看着像按钮点不动」。
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+internal fun FeedbackPressable(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    strongHaptic: Boolean = false,
+    onLongClick: (() -> Unit)? = null,
+    active: Boolean = false,
+    contentAlignment: Alignment = Alignment.Center,
+    content: @Composable BoxScope.() -> Unit,
+) {
+    val haptic = rememberFishPiHaptic()
+    val source = remember { MutableInteractionSource() }
+    val pressed by source.collectIsPressedAsState()
+    val pressScale by animateFloatAsState(
+        targetValue = if (pressed) 0.9f else 1f,
+        animationSpec = spring(dampingRatio = 0.55f, stiffness = 900f),
+        label = "fishpi_press",
+    )
+    val pulse = remember { Animatable(1f) }
+    var lastActive by remember { mutableStateOf(active) }
+    LaunchedEffect(active) {
+        if (active && !lastActive) {
+            pulse.snapTo(1.34f)
+            pulse.animateTo(
+                targetValue = 1f,
+                animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = 380f),
+            )
+        }
+        lastActive = active
+    }
+    Box(
+        modifier = modifier
+            .graphicsLayer {
+                val s = pressScale * pulse.value
+                scaleX = s
+                scaleY = s
+            }
+            .then(
+                if (onLongClick != null) {
+                    Modifier.combinedClickable(
+                        interactionSource = source,
+                        indication = null,
+                        enabled = enabled,
+                        onClick = {
+                            haptic(strongHaptic)
+                            onClick()
+                        },
+                        onLongClick = {
+                            haptic(true)
+                            onLongClick()
+                        },
+                    )
+                } else {
+                    Modifier.clickable(
+                        interactionSource = source,
+                        indication = null,
+                        enabled = enabled,
+                        onClick = {
+                            haptic(strongHaptic)
+                            onClick()
+                        },
+                    )
+                },
+            ),
+        contentAlignment = contentAlignment,
+        content = content,
     )
 }
 

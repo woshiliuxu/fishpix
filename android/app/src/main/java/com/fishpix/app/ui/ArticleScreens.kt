@@ -318,15 +318,16 @@ private fun ArticleFeedItem(
         }
 
         if (pinned) {
+            val dark = LocalFishPiDark.current
             Text(
                 text = if (article.stick.permanent) "长期置顶" else "置顶",
                 fontSize = 11.sp,
                 fontWeight = FontWeight.SemiBold,
-                color = FishPiColors.OnAccent,
+                color = if (dark) FishPiColors.AccentDark else FishPiColors.AccentInk,
                 modifier = Modifier
                     .align(Alignment.TopEnd)
                     .background(
-                        FishPiColors.Accent,
+                        FishPiColors.AccentSoft,
                         RoundedCornerShape(bottomStart = 12.dp),
                     )
                     .padding(horizontal = 8.dp, vertical = 3.dp),

@@ -426,6 +426,7 @@ class FishpiApi(
                 type = item.optString("type"),
                 description = item.optString("description"),
                 displayed = item.optBoolean("displayed", true),
+                expiresAt = item.optLong("expiresAt"),
             )
         }
     }
@@ -2197,6 +2198,7 @@ private fun parseChatCard(messageType: String, json: JSONObject?): ChatCard {
                 .put(body.toString().toRequestBody(jsonMediaType))
                 .build()
         )
+        invalidateArticleDetail(articleId)
     }
 
     /** DELETE /api/v3/articles/{articleId}/vote —— 取消点赞。 */
@@ -2209,6 +2211,7 @@ private fun parseChatCard(messageType: String, json: JSONObject?): ChatCard {
                 .delete()
                 .build()
         )
+        invalidateArticleDetail(articleId)
     }
 
     /** POST /api/v3/articles/{articleId}/thanks —— 感谢作者（扣 15 积分，不可撤销）。 */
@@ -2221,6 +2224,7 @@ private fun parseChatCard(messageType: String, json: JSONObject?): ChatCard {
                 .post(emptyBody)
                 .build()
         )
+        invalidateArticleDetail(articleId)
     }
 
     /** POST /api/v3/articles/{articleId}/reward —— 打赏解锁正文；成功后重拉详情拿 rewardContent。 */
@@ -2246,6 +2250,16 @@ private fun parseChatCard(messageType: String, json: JSONObject?): ChatCard {
                 .put(body.toString().toRequestBody(jsonMediaType))
                 .build()
         )
+        invalidateArticleDetail(targetId)
+    }
+
+    /**
+     * 互动状态变了，把文章详情的磁盘缓存作废。
+     * 详情缓存里带着 `interactions`（本人赞 / 感谢 / 表态），不清理的话下次点进去
+     * 会先读到「还没赞」的旧状态，看着像点赞没生效。
+     */
+    private fun invalidateArticleDetail(articleId: String) {
+        cache?.remove("$BASE_URL/articles/$articleId?includeInteractions=true")
     }
 
     /**

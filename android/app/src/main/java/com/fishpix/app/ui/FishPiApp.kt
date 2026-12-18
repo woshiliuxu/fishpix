@@ -46,6 +46,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.statusBarsIgnoringVisibility
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -238,6 +239,7 @@ private data class ShellInsets(
  * 看起来像渲染漏了一块。现在玻璃带的高度 = 状态栏 + 工具行（+ 分类栏）+ 淡出区，
  * 从 y=0 开始铺满，状态栏区域同样被模糊。
  */
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 fun FishPiApp(
     container: AppContainer,
@@ -339,7 +341,7 @@ fun FishPiApp(
     val appScope = rememberCoroutineScope()
 
     // ── P0-4 评论输入弹层 / P0-5 表态选择 ──
-    var commentInputVisible by remember { mutableStateOf(false) }
+    var commentsAutoFocus by remember { mutableStateOf(false) }
     // 独立评论弹层：「看评论」打开，关闭后正文位置不动。
     var commentsOverlayVisible by remember { mutableStateOf(false) }
     /** 表态选择目标：null=文章本身；非空=对应评论。空串哨兵不行，用可空区分。 */
@@ -352,6 +354,8 @@ fun FishPiApp(
     var rewardArticleConfirmVisible by remember { mutableStateOf(false) }
     // 文章详情胶囊：上滑阅读隐藏，下滑再出。
     var detailCapsuleVisible by remember { mutableStateOf(true) }
+    // 阅读沉浸：向下滑隐藏系统状态栏，向上滑 / 回顶恢复。
+    var detailStatusBarHidden by remember { mutableStateOf(false) }
     // 发帖插图：选图时记下正文光标，上传成功后插回原位。
     var composerImageCursor by remember { mutableIntStateOf(-1) }
     var composerFullscreen by remember { mutableStateOf(false) }
@@ -377,8 +381,6 @@ fun FishPiApp(
     var aboutVisible by remember { mutableStateOf(false) }
     // 外链安全确认：确认后再交给系统浏览器。
     var pendingExternalUrl by remember { mutableStateOf<String?>(null) }
-    // 评论发布成功（posting true→false 且无错误）自动关输入弹层。
-    var commentPostingWas by remember { mutableStateOf(false) }
     // 各页面刷新结果统一借轻提示展示：已刷新 / 刷新失败：原因。
     LaunchedEffect(Unit) {
         RefreshFeedback.hints.collect { copiedHint = it }
@@ -445,18 +447,56 @@ fun FishPiApp(
         }
     }
     LaunchedEffect(detailOpen) {
-        if (detailOpen) detailCapsuleVisible = true
+        if (detailOpen) {
+            detailCapsuleVisible = true
+        } else {
+            detailStatusBarHidden = false
+        }
+    }
+    // 沉浸阅读：只在文章详情本身（没盖个人页 / 没开评论、分享、确认弹窗、键盘）时隐藏状态栏。
+    val immersiveStatusBar = detailOpen && detailStatusBarHidden && !profileCoveringDetail &&
+        !commentsOverlayVisible && !thankArticleConfirmVisible &&
+        !rewardArticleConfirmVisible && !reactionPickerVisible && !aboutVisible &&
+        !shellState.composerVisible
+    val hostContext = LocalContext.current
+    val hostView = androidx.compose.ui.platform.LocalView.current
+    val hostWindow = remember(hostContext) { (hostContext as? android.app.Activity)?.window }
+    LaunchedEffect(immersiveStatusBar) {
+        val window = hostWindow ?: return@LaunchedEffect
+        val controller = androidx.core.view.WindowCompat.getInsetsController(window, hostView)
+        if (immersiveStatusBar) {
+            controller.systemBarsBehavior =
+                androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            controller.hide(androidx.core.view.WindowInsetsCompat.Type.statusBars())
+        } else {
+            controller.show(androidx.core.view.WindowInsetsCompat.Type.statusBars())
+        }
+    }
+    DisposableEffect(Unit) {
+        onDispose {
+            hostWindow?.let { window ->
+                androidx.core.view.WindowCompat.getInsetsController(window, hostView)
+                    .show(androidx.core.view.WindowInsetsCompat.Type.statusBars())
+            }
+        }
     }
     // ── P0-4 / P0-5：详情打开时绑定评论与互动，关闭时清空评论状态 ──
     LaunchedEffect(articleState.selectedArticleId) {
         val id = articleState.selectedArticleId
         if (id != null) {
             commentViewModel.open(id)
-            interactionViewModel.bind(id, articleState.detail?.interactions)
         } else {
             commentsOverlayVisible = false
+            commentsAutoFocus = false
             commentViewModel.close()
         }
+    }
+    // 互动状态跟着「详情」走，而不是只跟着 id 走一次：
+    // 进详情会先吃磁盘缓存（里面可能是点赞前的旧 interactions），随后网络新鲜详情到了，
+    // 这里必须再 bind 一次，否则已点的赞会显示成未点、还能再点。
+    LaunchedEffect(articleState.selectedArticleId, articleState.detail?.interactions) {
+        val id = articleState.selectedArticleId ?: return@LaunchedEffect
+        interactionViewModel.bind(id, articleState.detail?.interactions)
     }
     // ── 私信是底部 tab：切过去拉一次会话列表 ──
     LaunchedEffect(shellState.tab) {
@@ -479,14 +519,6 @@ fun FishPiApp(
     // ── P0-7：个人页资料加载完就查一次关注状态 ──
     LaunchedEffect(userProfileState.profile?.id) {
         userProfileState.profile?.id?.takeIf { it.isNotBlank() }?.let { followViewModel.queryState(it) }
-    }
-    // 评论发布成功（posting true→false 且无错误）自动关输入弹层。
-    LaunchedEffect(commentState.posting, commentState.postError) {
-        if (commentPostingWas && !commentState.posting && commentState.postError == null) {
-            commentInputVisible = false
-            commentViewModel.clearError()
-        }
-        commentPostingWas = commentState.posting
     }
     // 人已经在对应页时横幅没意义：私信 tab 看列表/会话都会自己刷新，通知页同理。
     LaunchedEffect(shellState.tab) {
@@ -623,7 +655,8 @@ fun FishPiApp(
         }
 
         val insets = ShellInsets(
-            statusBar = WindowInsets.statusBars.asPaddingValues().calculateTopPadding(),
+            // 用「忽略可见性」的高度：详情页沉浸阅读隐藏状态栏时，正文/顶栏不能跟着跳一下。
+            statusBar = WindowInsets.statusBarsIgnoringVisibility.asPaddingValues().calculateTopPadding(),
             navBar = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding(),
             ime = WindowInsets.ime.asPaddingValues().calculateBottomPadding(),
         )
@@ -1015,11 +1048,16 @@ fun FishPiApp(
                             onOpenUser = openUser,
                             onLoadMoreComments = { commentViewModel.loadMore() },
                             onOpenCommentInput = {
-                                commentInputVisible = true
+                                commentViewModel.clearError()
+                                commentViewModel.setReplyTo(null)
+                                commentsAutoFocus = true
+                                commentsOverlayVisible = true
                             },
                             onReplyTo = { comment ->
+                                commentViewModel.clearError()
                                 commentViewModel.setReplyTo(comment)
-                                commentInputVisible = true
+                                commentsAutoFocus = true
+                                commentsOverlayVisible = true
                             },
                             onDeleteComment = { comment -> commentViewModel.deleteComment(comment.id) },
                             onThankComment = { commentViewModel.thankComment(it) },
@@ -1032,6 +1070,7 @@ fun FishPiApp(
                             onRewardRequest = { rewardArticleConfirmVisible = true },
                             commentsJumpTick = commentsJumpTick,
                             onCapsuleVisible = { detailCapsuleVisible = it },
+                            onStatusBarHiddenChange = { detailStatusBarHidden = it },
                             onOpenLink = { handleContentLink(it) },
                             modifier = Modifier.fillMaxSize().background(fishPiBackdropColor()),
                         )
@@ -1115,11 +1154,15 @@ fun FishPiApp(
                     interactionState = interactionState,
                     onCommentJump = {
                         // 看评论 = 单独弹出评论列表，不把正文滚走。
+                        commentViewModel.clearError()
+                        commentsAutoFocus = false
                         commentsOverlayVisible = true
                     },
                     onCommentCompose = {
+                        commentViewModel.clearError()
                         commentViewModel.setReplyTo(null)
-                        commentInputVisible = true
+                        commentsAutoFocus = true
+                        commentsOverlayVisible = true
                     },
                     onOpenReactionPicker = {
                         interactionViewModel.loadEmojiOptions()
@@ -1314,46 +1357,28 @@ fun FishPiApp(
                     }
                 }
 
-                // ── 独立评论弹层：看完关掉继续读正文 ──
+                // ── 独立评论弹层：看完关掉继续读正文；底部输入栏直接发评论 ──
                 if (commentsOverlayVisible && detailOpen) {
                     ArticleCommentsSheet(
                         commentState = commentState,
                         articleAuthorUserName = articleState.detail?.summary?.authorUserName.orEmpty(),
-                        commentCount = articleState.detail?.summary?.commentCount ?: 0,
-                        onDismiss = { commentsOverlayVisible = false },
+                        emojiState = emojiState,
+                        onDismiss = {
+                            commentsOverlayVisible = false
+                            commentsAutoFocus = false
+                            commentViewModel.setReplyTo(null)
+                            commentViewModel.clearError()
+                        },
                         onLoadMore = { commentViewModel.loadMore() },
                         onRetry = { articleState.selectedArticleId?.let { commentViewModel.open(it, force = true) } },
                         onOpenUser = openUser,
-                        onCompose = {
-                            commentsOverlayVisible = false
-                            commentViewModel.setReplyTo(null)
-                            commentInputVisible = true
-                        },
-                        onReplyTo = { comment ->
-                            commentsOverlayVisible = false
-                            commentViewModel.setReplyTo(comment)
-                            commentInputVisible = true
-                        },
+                        onReplyTo = { comment -> commentViewModel.setReplyTo(comment) },
                         onDelete = { comment -> commentViewModel.deleteComment(comment.id) },
                         onThank = { commentViewModel.thankComment(it) },
                         onVote = { commentViewModel.toggleVote(it) },
                         onReaction = { comment, _ -> commentReactionTarget = comment },
-                        onOpenLink = { handleContentLink(it) },
-                    )
-                }
-
-                // ── P0-4 评论输入弹层：回复目标由 commentState.replyTo 驱动 ──
-                // 图片 / 表情对齐 UniApp detail.vue：插 Markdown 进正文；图传完自动发。
-                if (commentInputVisible) {
-                    CommentInputSheet(
-                        replyTo = commentState.replyTo,
-                        posting = commentState.posting,
-                        uploadingImage = commentState.uploadingImage,
-                        anonymous = commentState.anonymous,
-                        error = commentState.postError,
-                        emojiState = emojiState,
-                        onAnonymousChange = { commentViewModel.setAnonymous(it) },
                         onCancelReply = { commentViewModel.setReplyTo(null) },
+                        onAnonymousChange = { commentViewModel.setAnonymous(it) },
                         onUploadImage = { uri -> commentViewModel.uploadCommentImage(uri) },
                         onEnsureEmoji = { emojiViewModel.load() },
                         onLoadEmojiGroup = { emojiViewModel.loadGroup(it) },
@@ -1361,11 +1386,9 @@ fun FishPiApp(
                         onAddEmojiFromUri = { uri -> emojiViewModel.addEmojiFromUri(uri) },
                         onDeleteEmoji = { item -> emojiViewModel.removeEmoji(item) },
                         onEmojiFlash = { copiedHint = it },
-                        onSubmit = { text -> commentViewModel.postComment(text) },
-                        onDismiss = {
-                            commentInputVisible = false
-                            commentViewModel.setReplyTo(null)
-                        },
+                        onSubmitComment = { text -> commentViewModel.postComment(text) },
+                        autoFocusInput = commentsAutoFocus,
+                        onOpenLink = { handleContentLink(it) },
                     )
                 }
 
@@ -2396,7 +2419,7 @@ private fun ShellGlassOverlay(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .fillMaxWidth()
-                    .statusBarsPadding()
+                    .padding(top = insets.statusBar)
                     .padding(horizontal = 14.dp, vertical = 4.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
@@ -2791,6 +2814,8 @@ private fun ShellGlassOverlay(
                                 tint = if (interactionState.vote == "up") fishPiAccentInk(LocalFishPiDark.current) else null,
                                 label = "点赞",
                                 contentDescription = "点赞文章",
+                                active = interactionState.vote == "up",
+                                strongHaptic = true,
                                 onClick = { interactionViewModel.toggleVote() },
                             )
                             DetailCapsuleAction(
@@ -2810,6 +2835,8 @@ private fun ShellGlassOverlay(
                                 tint = if (interactionState.thanked) fishPiAccentInk(LocalFishPiDark.current) else null,
                                 label = "感谢",
                                 contentDescription = "感谢文章",
+                                active = interactionState.thanked,
+                                strongHaptic = true,
                                 onClick = onThankArticleRequest,
                             )
                             DetailCapsuleAction(
@@ -3445,14 +3472,17 @@ private fun ReactionPickerSheet(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 options.forEach { item ->
-                    Text(
-                        text = item.emoji,
-                        fontSize = 28.sp,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(12.dp))
-                            .clickable { onPick(item) }
-                            .padding(horizontal = 6.dp, vertical = 4.dp),
-                    )
+                    FeedbackPressable(
+                        onClick = { onPick(item) },
+                        strongHaptic = true,
+                        modifier = Modifier.clip(RoundedCornerShape(12.dp)),
+                    ) {
+                        Text(
+                            text = item.emoji,
+                            fontSize = 28.sp,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
+                        )
+                    }
                 }
             }
             Spacer(Modifier.height(6.dp))
@@ -3468,30 +3498,44 @@ private fun DetailCapsuleAction(
     tint: Color? = null,
     label: String? = null,
     contentDescription: String = icon,
+    active: Boolean = false,
+    strongHaptic: Boolean = false,
 ) {
     val colors = GlasmioTheme.colors
-    Row(
-        modifier = Modifier
-            .clip(RoundedCornerShape(22.dp))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 11.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(5.dp),
+    FeedbackPressable(
+        onClick = onClick,
+        active = active,
+        strongHaptic = strongHaptic,
+        modifier = Modifier.clip(RoundedCornerShape(22.dp)),
     ) {
-        SfIcon(
-            systemName = icon,
-            contentDescription = contentDescription,
-            size = 17.dp,
-            tint = tint ?: colors.content,
-        )
-        if (label != null) {
-            Text(
-                text = label,
-                fontSize = 12.5.sp,
-                fontWeight = FontWeight.Medium,
-                maxLines = 1,
-                color = tint ?: colors.secondaryContent,
+        Row(
+            modifier = Modifier
+                .then(
+                    if (active) {
+                        Modifier.background(FishPiColors.AccentSoft, RoundedCornerShape(22.dp))
+                    } else {
+                        Modifier
+                    },
+                )
+                .padding(horizontal = 11.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            SfIcon(
+                systemName = icon,
+                contentDescription = contentDescription,
+                size = 17.dp,
+                tint = tint ?: colors.content,
             )
+            if (label != null) {
+                Text(
+                    text = label,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    color = tint ?: colors.secondaryContent,
+                )
+            }
         }
     }
 }

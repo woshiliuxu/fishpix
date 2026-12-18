@@ -1,5 +1,15 @@
 package com.fishpix.app.ui
 
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.ime
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import com.fishpix.app.data.EmojiItem
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -27,6 +37,7 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -93,6 +104,8 @@ internal fun ArticleDetailScreen(
     commentsJumpTick: Int = 0,
     /** 向上滑阅读时收起胶囊，向下滑再露出。 */
     onCapsuleVisible: (Boolean) -> Unit = {},
+    /** 沉浸阅读：向下滑隐藏系统状态栏，向上滑 / 回顶恢复。 */
+    onStatusBarHiddenChange: (Boolean) -> Unit = {},
     /** 正文 / 评论里的链接：站内文章·用户，或外链确认。 */
     onOpenLink: (String) -> Unit = {},
     modifier: Modifier = Modifier,
@@ -142,23 +155,41 @@ internal fun ArticleDetailScreen(
     // 换文章时回到顶部（从「我的」进和从列表进共用同一个详情叠层）。
     LaunchedEffect(state.selectedArticleId) {
         onCapsuleVisible(true)
+        onStatusBarHiddenChange(false)
         inlineTrigger = null
         listState.scrollToItem(0)
     }
-    // 上滑（读更多）藏胶囊，下滑再出来；到顶强制显示。
+    val statusBarCallback by rememberUpdatedState(onStatusBarHiddenChange)
+    val capsuleCallback by rememberUpdatedState(onCapsuleVisible)
+    // 上滑（读更多）藏胶囊 + 隐藏状态栏，下滑 / 回顶再出来。
     LaunchedEffect(listState, state.selectedArticleId) {
         var lastIndex = listState.firstVisibleItemIndex
         var lastOffset = listState.firstVisibleItemScrollOffset
+        var hidden = false
+        fun emitHidden(value: Boolean) {
+            if (value != hidden) {
+                hidden = value
+                statusBarCallback(value)
+            }
+        }
         snapshotFlow {
             listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset
         }.collect { (index, offset) ->
             if (index == 0 && offset < 24) {
-                onCapsuleVisible(true)
+                capsuleCallback(true)
+                emitHidden(false)
             } else {
                 val delta = (index - lastIndex) * 10_000 + (offset - lastOffset)
                 when {
-                    delta > 12 -> onCapsuleVisible(false)
-                    delta < -12 -> onCapsuleVisible(true)
+                    delta > 12 -> {
+                        capsuleCallback(false)
+                        // 正文已经滚开一段再隐藏，避免刚碰到列表手一抖状态栏就没了。
+                        if (index > 0 || offset > 120) emitHidden(true)
+                    }
+                    delta < -12 -> {
+                        capsuleCallback(true)
+                        emitHidden(false)
+                    }
                 }
             }
             lastIndex = index
@@ -1142,19 +1173,34 @@ private fun CommentAction(
 ) {
     val colors = GlasmioTheme.colors
     val tint = if (active) fishPiAccentInk(LocalFishPiDark.current) else colors.tertiaryContent
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier.clickable(enabled = enabled, onClick = onClick),
+    FeedbackPressable(
+        onClick = onClick,
+        enabled = enabled,
+        active = active,
+        modifier = Modifier.clip(RoundedCornerShape(8.dp)),
     ) {
-        SfIcon(
-            systemName = systemName,
-            contentDescription = null,
-            size = 14.dp,
-            tint = tint,
-        )
-        if (label.isNotBlank()) {
-            Spacer(Modifier.width(3.dp))
-            Text(text = label, fontSize = 12.sp, color = tint)
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .then(
+                    if (active) {
+                        Modifier.background(FishPiColors.AccentSoft, RoundedCornerShape(8.dp))
+                    } else {
+                        Modifier
+                    },
+                )
+                .padding(horizontal = 5.dp, vertical = 3.dp),
+        ) {
+            SfIcon(
+                systemName = systemName,
+                contentDescription = null,
+                size = 14.dp,
+                tint = tint,
+            )
+            if (label.isNotBlank()) {
+                Spacer(Modifier.width(3.dp))
+                Text(text = label, fontSize = 12.sp, color = tint)
+            }
         }
     }
 }
@@ -1215,24 +1261,37 @@ private fun openMarkdownImages(
 }
 
 /**
- * 独立评论弹层：「看评论」不再把正文滚走，而是在上层弹出评论列表。
- * 关闭后正文滚动位置原样保留，可以接着读。
+ * 独立评论弹层：看评论不把正文滚走，关掉后正文位置原样保留。
+ *
+ * 底部固定输入栏：点输入框直接打字发送，图片 / 表情 / 匿名都收在同一栏里；
+ * 点某条评论的「回复」也在本弹层内直接回复（上方出现回复对象，可取消）。
  */
 @Composable
 internal fun ArticleCommentsSheet(
     commentState: com.fishpix.app.state.CommentUiState,
     articleAuthorUserName: String,
-    commentCount: Int,
+    emojiState: com.fishpix.app.state.EmojiUiState,
     onDismiss: () -> Unit,
     onLoadMore: () -> Unit,
     onRetry: () -> Unit,
     onOpenUser: (String) -> Unit,
-    onCompose: () -> Unit,
     onReplyTo: (Comment) -> Unit,
     onDelete: (Comment) -> Unit,
     onThank: (Comment) -> Unit,
     onVote: (Comment) -> Unit,
     onReaction: (Comment, String) -> Unit,
+    onCancelReply: () -> Unit,
+    onAnonymousChange: (Boolean) -> Unit,
+    onUploadImage: suspend (Uri) -> String,
+    onEnsureEmoji: () -> Unit,
+    onLoadEmojiGroup: (String) -> Unit,
+    onRetryEmoji: () -> Unit,
+    onAddEmojiFromUri: suspend (Uri) -> String,
+    onDeleteEmoji: suspend (EmojiItem) -> String,
+    onEmojiFlash: (String) -> Unit = {},
+    onSubmitComment: (String) -> Unit,
+    /** 打开弹层时是否立刻聚焦输入栏并弹键盘（胶囊「写」/ 回复评论进）。 */
+    autoFocusInput: Boolean = false,
     onOpenLink: (String) -> Unit = {},
 ) {
     val colors = GlasmioTheme.colors
@@ -1240,6 +1299,48 @@ internal fun ArticleCommentsSheet(
     var imageViewer by remember { mutableStateOf<ImageViewerRequest?>(null) }
     val openImages: (List<String>, Int) -> Unit = { urls, index -> imageViewer = ImageViewerRequest(urls, index) }
     val sheetListState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
+    val keyboard = LocalSoftwareKeyboardController.current
+    var draft by remember { mutableStateOf("") }
+    var showEmoji by remember { mutableStateOf(false) }
+    var refocusToken by remember { mutableIntStateOf(0) }
+    var pendingSubmit by remember { mutableStateOf(false) }
+    val busy = commentState.posting || commentState.uploadingImage
+
+    fun submit(text: String = draft) {
+        if (busy || text.isBlank()) return
+        pendingSubmit = true
+        onSubmitComment(text)
+    }
+
+    // 发表成功后清空草稿；失败保留内容，错误显示在输入栏上方。
+    LaunchedEffect(commentState.posting) {
+        if (!commentState.posting && pendingSubmit) {
+            pendingSubmit = false
+            if (commentState.postError == null) {
+                draft = ""
+                showEmoji = false
+            }
+        }
+    }
+
+    val imagePicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.PickVisualMedia(),
+    ) { uri ->
+        if (uri == null || busy) return@rememberLauncherForActivityResult
+        scope.launch {
+            try {
+                val md = onUploadImage(uri)
+                val next = draft + md
+                draft = next
+                // 对齐 UniApp：插图后内容非空就直接发。
+                submit(next)
+            } catch (_: Exception) {
+                // 错误已写进 commentState.postError
+            }
+        }
+    }
+
     val nearBottom by remember {
         derivedStateOf {
             val info = sheetListState.layoutInfo
@@ -1259,40 +1360,19 @@ internal fun ArticleCommentsSheet(
             onLoadMore()
         }
     }
-    // 弹窗固定占屏高约 80%（顶部留 20%）：fitContent=true 让玻璃底板跟着内容收紧，避免底部多出一截白色底板像卡片一样盖住正文。
-    val sheetHeight = (LocalConfiguration.current.screenHeightDp * 0.8f).dp - 40.dp
+    // 弹窗固定占屏高约 80%（顶部留 20%）；键盘弹起时把高度压矮，输入栏始终在键盘上方。
+    val density = LocalDensity.current
+    val imeDp = with(density) { WindowInsets.ime.getBottom(density).toDp() }
+    val screenHeight = LocalConfiguration.current.screenHeightDp.dp
+    val sheetHeight = (screenHeight * 0.8f - 40.dp - imeDp).coerceAtLeast(260.dp)
 
     GlasmioBottomSheet(
         onDismissRequest = onDismiss,
-        title = if (commentCount > 0) "评论 ($commentCount)" else "评论",
+        title = "全部评论",
         visible = true,
         fitContent = true,
     ) {
         Column(modifier = Modifier.fillMaxWidth().height(sheetHeight)) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = "新的评论在前面",
-                    fontSize = 12.sp,
-                    color = colors.secondaryContent,
-                    modifier = Modifier.weight(1f),
-                )
-                Text(
-                    text = "写评论",
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = fishPiAccentInk(LocalFishPiDark.current),
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(FishPiColors.AccentSoft)
-                        .clickable(onClick = onCompose)
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
-                )
-            }
             LazyColumn(
                 state = sheetListState,
                 modifier = Modifier
@@ -1331,7 +1411,11 @@ internal fun ArticleCommentsSheet(
                             isAuthor = comment.authorUserName.isNotBlank() &&
                                 comment.authorUserName == articleAuthorUserName,
                             onOpenUser = onOpenUser,
-                            onReplyTo = onReplyTo,
+                            onReplyTo = { target ->
+                                onReplyTo(target)
+                                showEmoji = false
+                                refocusToken++
+                            },
                             onDelete = onDelete,
                             onThank = onThank,
                             onVote = onVote,
@@ -1341,15 +1425,16 @@ internal fun ArticleCommentsSheet(
                         )
                     }
                 }
-                if (threads.isNotEmpty()) {
-                    item(key = "sheet-cmt-head") { CommentSectionTitle("全部评论") }
-                }
                 items(threads, key = { "sheet-thread-${it.root.id}" }) { thread ->
                     CommentThreadBlock(
                         thread = thread,
                         articleAuthorUserName = articleAuthorUserName,
                         onOpenUser = onOpenUser,
-                        onReplyTo = onReplyTo,
+                        onReplyTo = { target ->
+                            onReplyTo(target)
+                            showEmoji = false
+                            refocusToken++
+                        },
                         onDelete = onDelete,
                         onThank = onThank,
                         onVote = onVote,
@@ -1381,6 +1466,191 @@ internal fun ArticleCommentsSheet(
                         }
                     }
                 }
+            }
+
+            // 输入栏上方：错误 / 回复对象。
+            commentState.postError?.let { error ->
+                Text(
+                    text = error,
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
+                )
+            }
+            commentState.replyTo?.let { reply ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 4.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(colors.systemGray5)
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "回复 @${reply.authorName.ifBlank { "匿名用户" }}：" +
+                            reply.content.take(30),
+                        fontSize = 12.sp,
+                        color = colors.secondaryContent,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        text = "取消",
+                        fontSize = 12.sp,
+                        color = fishPiAccentInk(LocalFishPiDark.current),
+                        modifier = Modifier
+                            .clickable(onClick = onCancelReply)
+                            .padding(start = 8.dp, top = 4.dp, bottom = 4.dp),
+                    )
+                }
+            }
+
+            // 底部固定输入栏：图片 / 表情 / 匿名 + 输入框 + 发送。
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                FeedbackPressable(
+                    onClick = {
+                        showEmoji = false
+                        imagePicker.launch(
+                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                        )
+                    },
+                    enabled = !busy,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(colors.systemGray5),
+                ) {
+                    SfIcon(
+                        systemName = "photo",
+                        contentDescription = "上传图片",
+                        size = 18.dp,
+                        tint = colors.secondaryContent,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
+                    )
+                }
+                FeedbackPressable(
+                    onClick = {
+                        if (showEmoji) {
+                            showEmoji = false
+                            refocusToken++
+                        } else {
+                            keyboard?.hide()
+                            onEnsureEmoji()
+                            showEmoji = true
+                        }
+                    },
+                    enabled = !busy,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(
+                            if (showEmoji) FishPiColors.Accent.copy(alpha = 0.28f)
+                            else colors.systemGray5,
+                        ),
+                ) {
+                    SfIcon(
+                        systemName = "face.smiling",
+                        contentDescription = "表情",
+                        size = 18.dp,
+                        tint = if (showEmoji) fishPiAccentInk(LocalFishPiDark.current) else colors.secondaryContent,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
+                    )
+                }
+                FeedbackPressable(
+                    onClick = { onAnonymousChange(!commentState.anonymous) },
+                    enabled = !busy,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(
+                            if (commentState.anonymous) FishPiColors.Accent.copy(alpha = 0.28f)
+                            else colors.systemGray5,
+                        ),
+                ) {
+                    Text(
+                        text = "匿名",
+                        fontSize = 12.sp,
+                        color = if (commentState.anonymous) {
+                            fishPiAccentInk(LocalFishPiDark.current)
+                        } else {
+                            colors.secondaryContent
+                        },
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 9.dp),
+                    )
+                }
+                PlainTextField(
+                    value = draft,
+                    onValueChange = {
+                        draft = it
+                        if (showEmoji) showEmoji = false
+                    },
+                    placeholder = if (commentState.replyTo != null) "回复对方…" else "说点什么…",
+                    enabled = !busy,
+                    singleLine = false,
+                    minLines = 1,
+                    maxLines = 4,
+                    autoFocus = autoFocusInput,
+                    autoFocusDelayMs = 320L,
+                    refocusToken = refocusToken,
+                    onFocus = { if (showEmoji) showEmoji = false },
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(colors.systemGray5)
+                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                )
+                FeedbackPressable(
+                    onClick = { submit() },
+                    enabled = !busy && draft.isNotBlank(),
+                    strongHaptic = true,
+                ) {
+                    Text(
+                        text = when {
+                            commentState.uploadingImage -> "上传中"
+                            commentState.posting -> "发送中"
+                            else -> "发送"
+                        },
+                        style = MaterialTheme.typography.labelLarge,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (!busy && draft.isNotBlank()) FishPiColors.OnAccent else colors.tertiaryContent,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(
+                                if (!busy && draft.isNotBlank()) FishPiColors.Accent
+                                else colors.systemGray5,
+                            )
+                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                    )
+                }
+            }
+            if (showEmoji) {
+                EmojiPickerBody(
+                    state = emojiState,
+                    onPickText = { token ->
+                        draft += token
+                        showEmoji = false
+                        refocusToken++
+                    },
+                    onPickImage = { name, url ->
+                        draft += "![${name.ifBlank { "表情" }}]($url)"
+                        showEmoji = false
+                        refocusToken++
+                    },
+                    onLoadGroup = onLoadEmojiGroup,
+                    onRetry = onRetryEmoji,
+                    onAddFromUri = onAddEmojiFromUri,
+                    onDelete = onDeleteEmoji,
+                    onFlash = onEmojiFlash,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(220.dp),
+                )
             }
         }
     }

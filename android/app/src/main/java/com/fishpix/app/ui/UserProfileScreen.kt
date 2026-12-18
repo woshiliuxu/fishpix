@@ -1,6 +1,8 @@
 package com.fishpix.app.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -27,7 +29,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -472,11 +476,12 @@ private fun UserMedals(medals: List<Medal>, userName: String) {
         )
         Spacer(Modifier.height(9.dp))
         Row(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.horizontalScroll(rememberScrollState()),
         ) {
-            medals.take(4).forEach { medal ->
-                MedalImage(medal = medal, userName = userName, height = 28.dp)
+            medals.forEach { medal ->
+                MedalImage(medal = medal, userName = userName, height = 30.dp)
             }
         }
     }
@@ -586,6 +591,9 @@ internal fun BreezemoonRow(
         val key = moon.authorUserName.ifBlank { moon.authorName }
         if (key.isNotBlank()) onOpenUser?.invoke(key)
     }
+    var imageViewer by remember(moon.id) { mutableStateOf<ImageViewerRequest?>(null) }
+    val imageUrls = remember(markdown) { markdownImageUrls(markdown) }
+    Box(modifier = Modifier.fillMaxWidth()) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -657,12 +665,23 @@ internal fun BreezemoonRow(
                 blockSpacing = 8.dp,
                 headingScale = 1.15f,
                 showImages = true,
-                imageMinSize = 32.dp,
-                imageMaxWidth = 120.dp,
-                imageMaxHeight = 120.dp,
+                imageMinSize = 36.dp,
+                imageMaxWidth = 240.dp,
+                imageMaxHeight = 260.dp,
+                onImageClick = { url ->
+                    val abs = absoluteUrl(url)
+                    val gallery = imageUrls
+                    val urls = gallery.ifEmpty { listOf(abs) }
+                    val index = urls.indexOf(abs).let { if (it >= 0) it else 0 }
+                    imageViewer = ImageViewerRequest(urls, index)
+                },
                 onOpenLink = onOpenLink,
             )
         }
+    }
+    imageViewer?.let { request ->
+        FishPiImageViewer(request = request, onDismiss = { imageViewer = null })
+    }
     }
 }
 

@@ -79,6 +79,8 @@ data class Medal(
     val type: String = "",
     val description: String = "",
     val displayed: Boolean = true,
+    /** 到期时间（毫秒）；0 或负数表示永久。 */
+    val expiresAt: Long = 0L,
 )
 
 /** 表态汇总项：value 提交值，emoji 展示表情，selected 当前账号是否选过。 */
