@@ -12,6 +12,13 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -39,6 +46,7 @@ import com.fishpix.app.state.NotificationCategory
 import com.fishpix.app.state.NotificationUiState
 import io.github.neoruaa.glasmio.core.GlasmioTheme
 import io.github.neoruaa.glasmio.core.systemGray5
+import io.github.neoruaa.glasmio.ui.GlasmioBottomSheet
 import io.github.neoruaa.glasmio.icons.SfIcon
 
 /**
@@ -53,12 +61,17 @@ fun NotificationsScreen(
     state: NotificationUiState,
     contentPadding: PaddingValues,
     onCategorySelected: (NotificationCategory) -> Unit,
+    /** 有跳转目标的通知：点开直接去对应内容。 */
     onItemClick: (NotificationItem) -> Unit,
+    /** 打开即标记已读（列表与详情弹层共用一次，避免重复扣未读数）。 */
+    onMarkRead: (NotificationItem) -> Unit,
     onRetry: (NotificationCategory) -> Unit,
     onLogin: () -> Unit,
     onLoadMore: (NotificationCategory) -> Unit = {},
     /** P1：批量标记全部通知已读。 */
     onMarkAllRead: () -> Unit = {},
+    /** 系统通知详情里点链接 / 打开相关页面。 */
+    onOpenLink: (String) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     if (state.requiresLogin) {
@@ -74,6 +87,8 @@ fun NotificationsScreen(
     }
 
     val categories = remember { NotificationCategory.entries }
+    // 系统通知 / 没有跳转目标的通知：点开看完整内容，不截断。
+    var detailItem by remember { mutableStateOf<NotificationItem?>(null) }
     val pagerState = rememberPagerState(
         initialPage = categories.indexOf(state.category).coerceAtLeast(0),
         pageCount = { categories.size },
@@ -141,7 +156,14 @@ fun NotificationsScreen(
                 items(items, key = { it.id }) { item ->
                     NotificationRow(
                         item = item,
-                        onClick = { onItemClick(item) },
+                        onClick = {
+                            onMarkRead(item)
+                            if (shouldOpenDetail(item)) {
+                                detailItem = item
+                            } else {
+                                onItemClick(item)
+                            }
+                        },
                         modifier = Modifier.padding(horizontal = 16.dp),
                     )
                 }
@@ -151,6 +173,123 @@ fun NotificationsScreen(
                         hasMore = state.hasMore(category),
                     )
                 }
+            }
+        }
+    }
+
+    detailItem?.let { item ->
+        NotificationDetailSheet(
+            item = item,
+            onDismiss = { detailItem = null },
+            onOpenLink = onOpenLink,
+        )
+    }
+}
+
+/** 系统公告与没有跳转目标的通知：单击看详情，而不是点下去没反应。 */
+private fun shouldOpenDetail(item: NotificationItem): Boolean {
+    val systemLike = item.category.startsWith("sys") || item.category == "broadcast"
+    if (systemLike) return true
+    val hasArticle = item.articleId.isNotBlank()
+    val hasUser = item.category == "following" && item.actorUserName.isNotBlank()
+    val hasUrl = item.url.isNotBlank()
+    return !hasArticle && !hasUser && !hasUrl
+}
+
+/**
+ * 通知详情：标题 + 完整正文（支持滚动）+ 可选跳转。
+ * 列表里说明最多两行，系统公告这类长文必须能点开看全，不然不知道通知了什么。
+ */
+@Composable
+private fun NotificationDetailSheet(
+    item: NotificationItem,
+    onDismiss: () -> Unit,
+    onOpenLink: (String) -> Unit,
+) {
+    val colors = GlasmioTheme.colors
+    val rich = remember(item.id, item.description, item.descriptionHtml) {
+        val html = item.descriptionHtml
+        if (html.isNotBlank()) normalizeRichText(html) else item.description
+    }
+    GlasmioBottomSheet(
+        onDismissRequest = onDismiss,
+        title = "通知详情",
+        visible = true,
+        fitContent = true,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 14.dp),
+        ) {
+            Text(
+                text = item.title.ifBlank { "通知" },
+                fontSize = 17.sp,
+                lineHeight = 23.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = colors.content,
+            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.padding(top = 5.dp),
+            ) {
+                if (item.category.startsWith("sys") || item.category == "broadcast") {
+                    Text(
+                        text = "系统通知",
+                        fontSize = 11.5.sp,
+                        lineHeight = 14.sp,
+                        color = fishPiAccentInk(LocalFishPiDark.current),
+                    )
+                    Text(
+                        text = " · ",
+                        fontSize = 12.sp,
+                        color = colors.tertiaryContent,
+                    )
+                }
+                Text(
+                    text = formatRelativeTime(item.createdAt),
+                    fontSize = 12.5.sp,
+                    lineHeight = 16.sp,
+                    color = colors.tertiaryContent,
+                )
+            }
+            if (rich.isNotBlank()) {
+                Column(
+                    modifier = Modifier
+                        .padding(top = 12.dp)
+                        .heightIn(max = 420.dp)
+                        .verticalScroll(rememberScrollState()),
+                ) {
+                    MiniMarkdown(
+                        text = rich,
+                        bodyStyle = TextStyle(fontSize = 14.5.sp, lineHeight = 22.sp),
+                        color = colors.content,
+                        showImages = true,
+                        imageMaxHeight = 300.dp,
+                        imageMaxWidth = 260.dp,
+                        onOpenLink = onOpenLink,
+                    )
+                }
+            }
+            if (!item.contentAvailable) {
+                Text(
+                    text = "相关内容已不可查看",
+                    fontSize = 12.5.sp,
+                    color = colors.tertiaryContent,
+                    modifier = Modifier.padding(top = 12.dp),
+                )
+            }
+            if (item.url.isNotBlank()) {
+                Spacer(Modifier.height(14.dp))
+                PlainPillButton(
+                    text = "查看详情",
+                    onClick = {
+                        onDismiss()
+                        onOpenLink(item.url)
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                )
             }
         }
     }

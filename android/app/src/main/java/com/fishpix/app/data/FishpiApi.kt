@@ -633,6 +633,7 @@ private fun parseChatCard(messageType: String, json: JSONObject?): ChatCard {
             category = json.optString("category"),
             title = json.optString("title"),
             description = json.optString("description"),
+            descriptionHtml = json.optString("descriptionHtml"),
             hasRead = json.optBoolean("hasRead"),
             createdAt = json.optLong("createdAt"),
             url = json.optString("url"),

@@ -1705,7 +1705,6 @@ private fun ShellContent(
                 contentPadding = contentPadding,
                 onCategorySelected = { category -> notificationViewModel.load(category) },
                 onItemClick = { item ->
-                    notificationViewModel.markRead(item)
                     val articleId = item.articleId.ifBlank {
                         (FishPiLinks.resolve(item.url) as? FishPiLinkTarget.Article)
                             ?.articleId
@@ -1719,10 +1718,12 @@ private fun ShellContent(
                         item.url.isNotBlank() -> onOpenLink(item.url)
                     }
                 },
+                onMarkRead = { item -> notificationViewModel.markRead(item) },
                 onRetry = { category -> notificationViewModel.load(category, force = true) },
                 onLogin = onShowLogin,
                 onLoadMore = { category -> notificationViewModel.loadMore(category) },
                 onMarkAllRead = { notificationViewModel.markAllRead() },
+                onOpenLink = onOpenLink,
                 modifier = Modifier.fillMaxSize(),
             )
             AppTab.Messages -> {

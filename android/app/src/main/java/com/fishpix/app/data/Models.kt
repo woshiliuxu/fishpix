@@ -574,6 +574,8 @@ data class NotificationItem(
     val category: String,
     val title: String,
     val description: String,
+    /** 通知说明的 HTML 版本；系统通知正文可能带段落 / 链接 / 图片。 */
+    val descriptionHtml: String = "",
     val hasRead: Boolean,
     val createdAt: Long,
     val url: String = "",

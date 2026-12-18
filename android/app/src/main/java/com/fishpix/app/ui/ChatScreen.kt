@@ -1416,7 +1416,7 @@ private fun ChatQuoteCard(
 ) {
     Column(
         modifier = Modifier
-            .fillMaxWidth()
+            // 不铺满：引用短句时卡片按内容收窄，气泡才不会右侧空一大块。
             .clip(RoundedCornerShape(10.dp))
             // 用正文色做半透明底，深色自己的气泡 / 浅色对方气泡都能自然适配。
             .background(color.copy(alpha = 0.09f))
